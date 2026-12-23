@@ -121,7 +121,9 @@ function issueTokens(user) {
 }
 function pubUser(u) {
   return {
-    id: u.id, funId: u.funId, name: u.name, avatarUrl: u.avatarUrl || '',
+    id: u.id, funId: u.funId, name: u.name, handle: u.handle || '',
+    bio: u.bio || '', avatarUrl: u.avatarUrl || '',
+    coverUrl: u.coverUrl || '',
     level: u.level || 1, vipLevel: u.vipLevel || 0, isPro: !!u.isPro,
   };
 }
@@ -137,7 +139,8 @@ function findOrCreateUser({ email, name, avatarUrl, googleSub }) {
     u = {
       id: uid(), funId: `FC${db.seq}${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
       email: email || '', googleSub: googleSub || '',
-      name: name || 'Fun Chat User', avatarUrl: avatarUrl || '',
+      name: name || 'Fun Chat User', handle: '', bio: '',
+      avatarUrl: avatarUrl || '', coverUrl: '',
       level: 1, vipLevel: 0, coin: 0, diamond: 0, gems: 0,
       following: [], inventory: [], dailyDay: 0, dailyDate: '',
       banned: false, createdAt: now(),
@@ -401,8 +404,23 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathName === '/api/me/profile' && method === 'PATCH') {
       if (!needAuth()) return;
-      const name = String(body.displayName || '').trim().slice(0, 40);
+      // Fancy text: akshar gin kar kaato, emoji aadha na kate.
+      const cut = (v, n) => Array.from(String(v || '').trim()).slice(0, n).join('');
+      const name = cut(body.displayName, 40);
       if (name) me.name = name;
+      if (body.handle !== undefined) {
+        me.handle = cut(String(body.handle).replace(/^@+/, ''), 30);
+      }
+      if (body.bio !== undefined) me.bio = cut(body.bio, 160);
+      const img = (v, max) => typeof v === 'string' &&
+        v.length <= max &&
+        (v.startsWith('data:image/') || v.startsWith('https://'));
+      if (body.avatarUrl !== undefined && img(body.avatarUrl, 900000)) {
+        me.avatarUrl = body.avatarUrl;
+      }
+      if (body.coverUrl !== undefined && img(body.coverUrl, 1600000)) {
+        me.coverUrl = body.coverUrl;
+      }
       saveDb();
       return send(res, 200, { user: pubUser(me) });
     }
