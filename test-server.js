@@ -73,6 +73,37 @@ function check(name, ok) {
       currency: 'coin', context: 'room', roomId,
     });
     check('gift coin kata', r.json.balance.coin === 99950);
+    // PK Battle teeno mode server par asal shuru + gift score
+    r = await call('POST', `/api/rooms/${roomId}/battles`,
+      { mode: 'team', teamSize: 4, durationMinutes: 2 });
+    check('team battle shuru', r.status === 201 &&
+      r.json.battle.mode === 'team' && r.json.battle.teamSize === 4);
+    const teamBattleId = r.json.battle.id;
+    r = await call('POST', '/api/gifts/send', {
+      receiverId: user.id, giftId: 'gift:rose', qty: 1,
+      currency: 'coin', context: 'battle', roomId,
+    });
+    r = await call('GET', `/api/rooms/${roomId}/battles/active`);
+    check('team battle gift scoreA', r.json.battle.scoreA > 0);
+    r = await call('POST',
+      `/api/rooms/${roomId}/battles/${teamBattleId}/settle`, {});
+    check('team battle band', r.json.battle.status === 'finished');
+    r = await call('POST', `/api/rooms/${roomId}/battles`,
+      { mode: 'every_user', durationMinutes: 1 });
+    check('every user battle shuru', r.status === 201 &&
+      r.json.battle.mode === 'every_user');
+    const everyId = r.json.battle.id;
+    await call('POST', '/api/gifts/send', {
+      receiverId: user.id, giftId: 'gift:rose', qty: 1,
+      currency: 'coin', context: 'battle', roomId,
+    });
+    r = await call('GET', `/api/rooms/${roomId}/battles/active`);
+    check('every user apna score',
+      r.json.battle.userScores[user.id].score > 0);
+    await call('POST', `/api/rooms/${roomId}/battles/${everyId}/settle`, {});
+    r = await call('POST', `/api/rooms/${roomId}/battles`,
+      { mode: 'other_room', opponentRoomId: 'nahi-hai', durationMinutes: 10 });
+    check('other room galat select band', r.status === 400);
     r = await call('GET', '/api/content/manifest?kind=frame');
     check('draft frame nahi dikhta', r.json.items.length === 0);
     r = await call('PATCH',

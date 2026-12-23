@@ -199,6 +199,45 @@ function canManage(room, userId) {
   const role = roleOf(room, userId);
   return role === 'owner' || role === 'cohost';
 }
+// PK Battle: teeno mode ka asal server hisaab.
+// other_room: apne room ke gift scoreA, dusre room ke gift scoreB.
+// team: seat 1..teamSize = Pink, uske baad ke teamSize seat = Blue.
+// every_user: har baithe user ka apna score.
+function finishBattle(b) {
+  if (!b || b.status !== 'active') return b;
+  b.status = 'finished';
+  if (b.mode === 'every_user') {
+    const rows = Object.values(b.userScores || {})
+      .sort((x, y) => y.score - x.score);
+    b.winnerTeam = rows.length && rows[0].score > 0 &&
+      (rows.length === 1 || rows[0].score > rows[1].score)
+      ? rows[0].userId : 'draw';
+  } else {
+    b.winnerTeam = b.scoreA > b.scoreB ? 'A'
+      : b.scoreB > b.scoreA ? 'B' : 'draw';
+  }
+  return b;
+}
+function battleForRoom(room) {
+  const b = room.battle;
+  if (!b) return null;
+  if (b.status === 'active' && Date.parse(b.endsAt) < Date.now()) {
+    finishBattle(b);
+    // Dusre room wali copy bhi band karo.
+    for (const r of db.rooms) {
+      if (r.battle && r.battle.id === b.id && r !== room) {
+        r.battle = b;
+      }
+    }
+    saveDb();
+  }
+  // Dusre room ko apna score left (scoreA) dikhe.
+  if (b.mode === 'other_room' && b.roomBId === room.id) {
+    return { ...b, scoreA: b.scoreB, scoreB: b.scoreA,
+      opponentRoomId: b.roomAId, opponentRoomName: b.roomAName };
+  }
+  return b;
+}
 
 function send(res, status, data) {
   const body = JSON.stringify(data);
@@ -470,10 +509,35 @@ const server = http.createServer(async (req, res) => {
             (room.treasure.currentBox % 20) + 1;
           room.treasure.fillCost = 1000 * room.treasure.currentBox;
         }
-        if (room.battle && room.battle.status === 'active') {
+        if (room.battle && room.battle.status === 'active' &&
+            Date.parse(room.battle.endsAt) >= Date.now()) {
+          const b = room.battle;
           const seat = room.seats.find((s) => s.userId === receiver.id);
-          if (seat && seat.seatNo <= 6) room.battle.scoreA += total;
-          else if (seat) room.battle.scoreB += total;
+          if (b.mode === 'other_room') {
+            if (room.id === b.roomAId) b.scoreA += total;
+            else if (room.id === b.roomBId) b.scoreB += total;
+            // Dono room ek hi battle object dekhte hain.
+            for (const r of db.rooms) {
+              if (r.id === b.roomAId || r.id === b.roomBId) r.battle = b;
+            }
+          } else if (b.mode === 'every_user') {
+            if (seat) {
+              b.userScores = b.userScores || {};
+              const row = b.userScores[receiver.id] ||
+                { userId: receiver.id, name: receiver.name, score: 0 };
+              row.name = receiver.name;
+              row.score += total;
+              b.userScores[receiver.id] = row;
+              const rows = Object.values(b.userScores)
+                .sort((x, y) => y.score - x.score);
+              b.scoreA = rows[0] ? rows[0].score : 0;
+              b.scoreB = rows[1] ? rows[1].score : 0;
+            }
+          } else if (seat) {
+            const size = b.teamSize || 6;
+            if (seat.seatNo <= size) b.scoreA += total;
+            else if (seat.seatNo <= size * 2) b.scoreB += total;
+          }
         }
       }
       db.giftLog.push({
@@ -635,37 +699,62 @@ const server = http.createServer(async (req, res) => {
         });
       }
       if (sub === '/battles/active' && method === 'GET') {
-        if (room.battle && room.battle.status === 'active' &&
-            Date.parse(room.battle.endsAt) < Date.now()) {
-          room.battle.status = 'finished';
-          room.battle.winnerTeam =
-            room.battle.scoreA > room.battle.scoreB ? 'A'
-            : room.battle.scoreB > room.battle.scoreA ? 'B' : 'draw';
-          saveDb();
-        }
-        return send(res, 200, { battle: room.battle });
+        return send(res, 200, { battle: battleForRoom(room) });
       }
       if (sub === '/battles' && method === 'POST') {
         if (!canManage(room, me.id)) return err(res, 403, 'Only the Host or Co-Host can start a battle.');
-        const minutes = Math.max(1, Math.min(30, parseInt(body.durationMinutes, 10) || 5));
-        room.battle = {
-          id: uid(), status: 'active', scoreA: 0, scoreB: 0,
+        const mode = ['other_room', 'team', 'every_user'].includes(body.mode)
+          ? body.mode : 'team';
+        const allowed = mode === 'other_room' ? [10, 15, 30]
+          : mode === 'team' ? [2, 5, 10] : [1, 3, 5];
+        const minutes = allowed.includes(parseInt(body.durationMinutes, 10))
+          ? parseInt(body.durationMinutes, 10) : allowed[0];
+        if (room.battle && room.battle.status === 'active' &&
+            Date.parse(room.battle.endsAt) >= Date.now()) {
+          return err(res, 409, 'A battle is already running in this room.');
+        }
+        let opponent = null;
+        if (mode === 'other_room') {
+          opponent = roomById(String(body.opponentRoomId || ''));
+          if (!opponent || opponent.id === room.id) {
+            return err(res, 400, 'Please select another live room.');
+          }
+          if (opponent.battle && opponent.battle.status === 'active' &&
+              Date.parse(opponent.battle.endsAt) >= Date.now()) {
+            return err(res, 409, 'That room already has a battle running.');
+          }
+        }
+        const teamSize = [2, 4, 6].includes(parseInt(body.teamSize, 10))
+          ? parseInt(body.teamSize, 10) : 6;
+        const battle = {
+          id: uid(), status: 'active', mode,
+          teamSize: mode === 'team' ? teamSize : null,
+          durationMinutes: minutes,
+          scoreA: 0, scoreB: 0, userScores: {},
+          roomAId: room.id, roomAName: room.name,
+          roomBId: opponent ? opponent.id : null,
+          roomBName: opponent ? opponent.name : null,
+          opponentRoomId: opponent ? opponent.id : null,
+          opponentRoomName: opponent ? opponent.name : null,
           endsAt: new Date(Date.now() + minutes * 60000).toISOString(),
           winnerTeam: null,
         };
+        room.battle = battle;
+        if (opponent) opponent.battle = battle;
         saveDb();
-        return send(res, 201, { battle: room.battle });
+        return send(res, 201, { battle: battleForRoom(room) });
       }
       const settle = sub.match(/^\/battles\/([^/]+)\/settle$/);
       if (settle && method === 'POST') {
+        if (!canManage(room, me.id)) return err(res, 403, 'Only the Host or Co-Host can end a battle.');
         if (room.battle && room.battle.id === settle[1]) {
-          room.battle.status = 'finished';
-          room.battle.winnerTeam =
-            room.battle.scoreA > room.battle.scoreB ? 'A'
-            : room.battle.scoreB > room.battle.scoreA ? 'B' : 'draw';
+          finishBattle(room.battle);
+          for (const r of db.rooms) {
+            if (r.battle && r.battle.id === settle[1]) r.battle = room.battle;
+          }
           saveDb();
         }
-        return send(res, 200, { battle: room.battle });
+        return send(res, 200, { battle: battleForRoom(room) });
       }
       return err(res, 404, 'Not found.');
     }
