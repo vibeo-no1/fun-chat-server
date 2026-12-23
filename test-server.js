@@ -16,7 +16,7 @@ const user = {
   dailyDay: 0, dailyDate: '', banned: false, createdAt: new Date().toISOString(),
 };
 fs.writeFileSync(DB, JSON.stringify({
-  users: [user], rooms: [], giftLog: [], direct: [], reports: [],
+  users: [user, { ...user, id: 'guest-1', funId: 'FC1002', name: 'Guest User' }], rooms: [], giftLog: [], direct: [], reports: [],
   otps: {}, refresh: {}, idempotency: {}, seq: 2000,
 }));
 const b64u = (x) => Buffer.from(x).toString('base64url');
@@ -79,12 +79,22 @@ function check(name, ok) {
     check('team battle shuru', r.status === 201 &&
       r.json.battle.mode === 'team' && r.json.battle.teamSize === 4);
     const teamBattleId = r.json.battle.id;
-    r = await call('POST', '/api/gifts/send', {
+    // Host battle se bahar: Host ko gift score me nahi judega.
+    await call('POST', '/api/gifts/send', {
       receiverId: user.id, giftId: 'gift:rose', qty: 1,
       currency: 'coin', context: 'battle', roomId,
     });
     r = await call('GET', `/api/rooms/${roomId}/battles/active`);
-    check('team battle gift scoreA', r.json.battle.scoreA > 0);
+    check('host battle se bahar score 0', r.json.battle.scoreA === 0);
+    // Guest seat 3 (red) par baithe user ko gift scoreA me judega.
+    await call('POST', `/api/rooms/${roomId}/seats/3/assign`,
+      { userId: 'guest-1' });
+    await call('POST', '/api/gifts/send', {
+      receiverId: 'guest-1', giftId: 'gift:rose', qty: 1,
+      currency: 'coin', context: 'battle', roomId,
+    });
+    r = await call('GET', `/api/rooms/${roomId}/battles/active`);
+    check('team battle guest gift scoreA', r.json.battle.scoreA > 0);
     r = await call('POST',
       `/api/rooms/${roomId}/battles/${teamBattleId}/settle`, {});
     check('team battle band', r.json.battle.status === 'finished');
@@ -97,9 +107,14 @@ function check(name, ok) {
       receiverId: user.id, giftId: 'gift:rose', qty: 1,
       currency: 'coin', context: 'battle', roomId,
     });
+    await call('POST', '/api/gifts/send', {
+      receiverId: 'guest-1', giftId: 'gift:rose', qty: 1,
+      currency: 'coin', context: 'battle', roomId,
+    });
     r = await call('GET', `/api/rooms/${roomId}/battles/active`);
-    check('every user apna score',
-      r.json.battle.userScores[user.id].score > 0);
+    check('every user host bahar, guest ka score',
+      !r.json.battle.userScores[user.id] &&
+      r.json.battle.userScores['guest-1'].score > 0);
     await call('POST', `/api/rooms/${roomId}/battles/${everyId}/settle`, {});
     r = await call('POST', `/api/rooms/${roomId}/battles`,
       { mode: 'other_room', opponentRoomId: 'nahi-hai', durationMinutes: 10 });

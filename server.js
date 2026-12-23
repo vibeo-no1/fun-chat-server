@@ -201,7 +201,8 @@ function canManage(room, userId) {
 }
 // PK Battle: teeno mode ka asal server hisaab.
 // other_room: apne room ke gift scoreA, dusre room ke gift scoreB.
-// team: seat 1..teamSize = Pink, uske baad ke teamSize seat = Blue.
+// team: Host/Co-Host (seat 1-2) battle se bahar. Pehli teamSize
+// guest seat = Red, uske baad ki teamSize guest seat = Blue.
 // every_user: har baithe user ka apna score.
 function finishBattle(b) {
   if (!b || b.status !== 'active') return b;
@@ -521,7 +522,8 @@ const server = http.createServer(async (req, res) => {
               if (r.id === b.roomAId || r.id === b.roomBId) r.battle = b;
             }
           } else if (b.mode === 'every_user') {
-            if (seat) {
+            // Host/Co-Host Every User battle me bhi shamil nahi.
+            if (seat && seat.seatNo > 2) {
               b.userScores = b.userScores || {};
               const row = b.userScores[receiver.id] ||
                 { userId: receiver.id, name: receiver.name, score: 0 };
@@ -533,10 +535,11 @@ const server = http.createServer(async (req, res) => {
               b.scoreA = rows[0] ? rows[0].score : 0;
               b.scoreB = rows[1] ? rows[1].score : 0;
             }
-          } else if (seat) {
+          } else if (seat && seat.seatNo > 2) {
             const size = b.teamSize || 6;
-            if (seat.seatNo <= size) b.scoreA += total;
-            else if (seat.seatNo <= size * 2) b.scoreB += total;
+            const guestNo = seat.seatNo - 2;
+            if (guestNo <= size) b.scoreA += total;
+            else if (guestNo <= size * 2) b.scoreB += total;
           }
         }
       }
@@ -787,7 +790,7 @@ const server = http.createServer(async (req, res) => {
           (u.name.toLowerCase().includes(q) || u.funId.toLowerCase() === q))
         .slice(0, 30).map(pubUser));
     }
-    const userMatch = pathName.match(/^\/api\/users\/([^/]+)(\/(follow|unfollow|following))?$/);
+    const userMatch = pathName.match(/^\/api\/users\/([^/]+)(\/(follow|unfollow|following|followers))?$/);
     if (userMatch) {
       const target = userById(userMatch[1]);
       if (!target) return err(res, 404, 'User not found.');
@@ -798,6 +801,13 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, {
           following: (target.following || [])
             .map(userById).filter(Boolean).map(pubUser),
+        });
+      }
+      if (action === 'followers' && method === 'GET') {
+        return send(res, 200, {
+          followers: db.users
+            .filter((u) => (u.following || []).includes(target.id))
+            .map(pubUser),
         });
       }
       if (action === 'follow' && method === 'POST') {
@@ -811,6 +821,34 @@ const server = http.createServer(async (req, res) => {
         saveDb();
         return send(res, 200, { ok: true });
       }
+    }
+    // Message section: abhi koi notice/announcement/invite banta nahi,
+    // isliye asli khali list (demo item kabhi nahi).
+    if (pathName === '/api/notifications' && method === 'GET') {
+      if (!needAuth()) return;
+      return send(res, 200, { items: db.notices ? db.notices.filter((n) => !n.userId || n.userId === me.id) : [] });
+    }
+    if (pathName === '/api/notifications/read-all' && method === 'POST') {
+      if (!needAuth()) return;
+      if (db.notices) {
+        for (const n of db.notices) {
+          if (!n.userId || n.userId === me.id) n.unread = false;
+        }
+        saveDb();
+      }
+      return send(res, 200, { ok: true });
+    }
+    if (pathName === '/api/announcements' && method === 'GET') {
+      if (!needAuth()) return;
+      return send(res, 200, { items: db.announcements || [] });
+    }
+    if (pathName === '/api/room-invites' && method === 'GET') {
+      if (!needAuth()) return;
+      return send(res, 200, {
+        items: db.roomInvites
+          ? db.roomInvites.filter((n) => n.toId === me.id)
+          : [],
+      });
     }
     if (pathName === '/api/inbox' && method === 'GET') {
       if (!needAuth()) return;
