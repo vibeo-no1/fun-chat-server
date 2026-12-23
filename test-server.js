@@ -33,6 +33,9 @@ const child = spawn('node', ['server.js'], {
   env: {
     ...process.env, PORT: '18101', DB_PATH: DB,
     JWT_SECRET: SECRET, ADMIN_KEY: 'test-admin',
+    // Voice test ke nakli LiveKit keys — asli keys kabhi test me nahi.
+    LIVEKIT_URL: 'wss://test.livekit.cloud',
+    LIVEKIT_API_KEY: 'test-key', LIVEKIT_API_SECRET: 'test-voice-secret',
   },
 });
 const base = 'http://127.0.0.1:18101';
@@ -77,6 +80,42 @@ function check(name, ok) {
     check('join owner', r.json.role === 'owner');
     r = await call('GET', `/api/rooms/${roomId}/seats`);
     check('12 seat list', Array.isArray(r.json) && r.json.length === 12);
+    // Voice: host seat par hai, mic on — bol sakta hai, sirf mic.
+    r = await call('POST', `/api/rooms/${roomId}/voice-token`, {});
+    const vHead = r.json.token.split('.')[0];
+    const vBody = r.json.token.split('.')[1];
+    const vClaims = JSON.parse(Buffer.from(vBody, 'base64url').toString());
+    const vSig = crypto.createHmac('sha256', 'test-voice-secret')
+      .update(`${vHead}.${vBody}`).digest('base64url');
+    check('voice token host bol sakta hai mic-only',
+      r.json.configured === true && r.json.canPublish === true &&
+      r.json.url === 'wss://test.livekit.cloud' &&
+      vClaims.iss === 'test-key' && vClaims.sub === user.id &&
+      vClaims.video.room === `funchat-${roomId}` &&
+      vClaims.video.canPublish === true &&
+      vClaims.video.canPublishSources.join() === 'microphone' &&
+      r.json.token.split('.')[2] === vSig);
+    // Bina seat wala sirf sun sakta hai, bol nahi sakta.
+    const gBody = b64u(JSON.stringify({
+      sub: 'guest-1', exp: Math.floor(Date.now() / 1000) + 3600,
+    }));
+    const gSig = crypto.createHmac('sha256', SECRET)
+      .update(`${head}.${gBody}`).digest('base64url');
+    r = await call('POST', `/api/rooms/${roomId}/voice-token`, {},
+      { Authorization: `Bearer ${head}.${gBody}.${gSig}` });
+    const gClaims = JSON.parse(Buffer.from(
+      r.json.token.split('.')[1], 'base64url').toString());
+    check('voice token bina seat sirf sun sakta hai',
+      r.json.canPublish === false &&
+      gClaims.video.canPublish === false &&
+      gClaims.video.canSubscribe === true &&
+      gClaims.video.canPublishSources.length === 0);
+    // Mic band karte hi naya token bolne nahi dega.
+    await call('POST', `/api/rooms/${roomId}/mute`, { muted: true });
+    r = await call('POST', `/api/rooms/${roomId}/voice-token`, {});
+    check('mic band to voice token listen-only',
+      r.json.canPublish === false);
+    await call('POST', `/api/rooms/${roomId}/mute`, { muted: false });
     r = await call('POST', `/api/rooms/${roomId}/chat`, { body: 'Hello' });
     check('chat bheja', r.json.body === 'Hello');
     r = await call('POST', '/api/gifts/send', {
@@ -193,6 +232,20 @@ function check(name, ok) {
     r = await call('GET', '/api/banners');
     check('home banner app ko mila', r.json.items.length === 1 &&
       r.json.items[0].title === 'Aaj ka Banner');
+    r = await call('POST', '/api/admin/banners',
+      { imageUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+        imageOnly: true, action: 'none', sort: 0 }, AK);
+    check('direct photo upload banner bina title bana',
+      r.status === 201 && r.json.imageOnly === true &&
+      r.json.imageUrl.startsWith('data:image/jpeg'));
+    const photoBannerId = r.json.id;
+    r = await call('GET', '/api/banners');
+    check('photo banner app ko fix size photo ke sath mila',
+      r.json.items.some((b) => b.id === photoBannerId && b.imageOnly));
+    r = await call('POST', '/api/admin/banners',
+      { imageUrl: 'data:text/html;base64,PHNjcmlwdD4=' }, AK);
+    check('galat photo type band', r.status === 400);
+    await call('DELETE', `/api/admin/banners/${photoBannerId}`, null, AK);
     await call('PATCH', `/api/admin/banners/${bannerId}`,
       { active: false }, AK);
     r = await call('GET', '/api/banners');
@@ -208,6 +261,33 @@ function check(name, ok) {
     r = await call('GET', '/api/games/greedy_lion/current');
     check('game ON + naya minBet multiplier',
       r.json.minBet === 200 && r.json.rules.items[0].multiplier === 5);
+    // Naya game app se register hote hi Admin control apne aap,
+    // aur Admin ki purani setting register se overwrite nahi hoti.
+    r = await call('POST', '/api/games/register', { games: [
+      { id: 'greedy_tiger', name: 'Greedy Tiger', items: ['Tiger', 'Lion'] },
+      { id: 'greedy_lion', name: 'Greedy Lion' },
+      { id: 'ludo', name: 'Ludo' },
+    ] });
+    check('naya game register par control apne aap bana',
+      r.json.added >= 2 &&
+      r.json.items.some((g) => g.id === 'greedy_tiger' && g.enabled) &&
+      r.json.items.some((g) => g.id === 'ludo'));
+    r = await call('GET', '/api/admin/games', null, AK);
+    check('admin me naya game dikha, purani setting waisi',
+      r.json.some((g) => g.id === 'greedy_tiger') &&
+      r.json.find((g) => g.id === 'greedy_lion').minBet === 200);
+    r = await call('GET', '/api/games/greedy_tiger/current');
+    check('naya game app me khulta hai apne items ke sath',
+      r.json.rules.items[0].name === 'Tiger');
+    r = await call('POST', '/api/admin/games', { name: 'Greedy Panda' }, AK);
+    check('admin se add game control bana', r.json.id === 'greedy_panda');
+    r = await call('GET', '/api/me');
+    check('apni ID par email aata hai backup pehchan ke liye',
+      r.json.user.email === 'test@gmail.com');
+    const savedDb = JSON.parse(fs.readFileSync(DB, 'utf8'));
+    check('profile details turant file me save',
+      savedDb.users[0].handle === 'rosehart' &&
+      savedDb.games.some((g) => g.id === 'greedy_tiger'));
     r = await call('POST', '/api/agency/transfer',
       { userId: 'FC1002', amount: 100 });
     check('agency na ho to transfer band', r.status === 403);
