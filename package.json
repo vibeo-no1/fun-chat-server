@@ -1,0 +1,8 @@
+{
+  "name": "fun-chat-server",
+  "version": "1.0.0",
+  "description": "Fun Chat ka naya halka server — sirf Google + Gmail login",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" }
+}

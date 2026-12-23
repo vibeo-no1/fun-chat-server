@@ -1,0 +1,985 @@
+// Fun Chat — naya halka server (purana Vibeo server app se hataya gaya).
+// Bina kisi badi library ke: sirf Node.js ke andar wale hisse.
+// Login sirf Google + Gmail OTP. Guest ka koi server account nahi banta.
+// Data ek JSON file me rehta hai (DB_PATH). Bade scale par database
+// lagega — deploy guide me saaf likha hai, jhootha daava nahi.
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const PORT = process.env.PORT || 8080;
+const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'data.json');
+const JWT_SECRET = process.env.JWT_SECRET || '';
+const ADMIN_KEY = process.env.ADMIN_KEY || '';
+const GOOGLE_WEB_CLIENT_ID = process.env.GOOGLE_WEB_CLIENT_ID || '';
+const BREVO_API_KEY = process.env.BREVO_API_KEY || '';
+const EMAIL_FROM = process.env.EMAIL_FROM || '';
+const ASSET_BASE_URL = (process.env.ASSET_BASE_URL || '').replace(/\/$/, '');
+const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
+
+if (!JWT_SECRET) {
+  console.error('JWT_SECRET set karo (server settings me, apne hath se).');
+  if (process.env.NODE_ENV === 'production') process.exit(1);
+}
+const SECRET = JWT_SECRET || 'dev-only-change-me';
+
+const GIFTS = [
+  ['rose', 'Rose', 100], ['heart', 'Heart', 500], ['kiss', 'Kiss', 1000],
+  ['crown', 'Crown', 5000], ['car', 'Car', 10000],
+  ['rocket', 'Rocket', 25000], ['castle', 'Castle', 50000],
+].map(([id, name, coin]) => ({
+  id: `gift:${id}`, name, priceCoin: coin, priceDiamond: coin / 2,
+  category: 'popular', assetUrl: '', enabled: true,
+}));
+
+function seedContent() {
+  const items = [];
+  for (let i = 1; i <= 20; i++) {
+    const n = String(i).padStart(2, '0');
+    items.push({
+      id: `frame:vip_frames/VIP_Frame_${n}`, kind: 'frame',
+      name: `VIP Frame ${n}`, asset_key: `vip_frames/VIP_Frame_${n}.png`,
+      price_coin: 50000, price_diamond: 25000, status: 'draft',
+      metadata: { pack: 'vip_frame_20', category: 'vip_frame' },
+    });
+  }
+  const bubbles = [['Flower', 10], ['Love', 10], ['CuteAnimal', 5], ['Fire', 5]];
+  for (const [folder, count] of bubbles) {
+    for (let i = 1; i <= count; i++) {
+      const n = String(i).padStart(2, '0');
+      items.push({
+        id: `bubble:chat_bubbles_premium/${folder}/${folder}_${n}`,
+        kind: 'chat_bubble', name: `${folder} Bubble ${n}`,
+        asset_key: `chat_bubbles_premium/${folder}/${folder}_${n}.png`,
+        price_coin: 25000, price_diamond: 12500, status: 'draft',
+        metadata: { pack: 'chat_bubble_30_premium', category: 'premium_chat_bubble' },
+      });
+    }
+  }
+  return items;
+}
+
+let db;
+function loadDb() {
+  try {
+    db = JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
+  } catch (_) {
+    db = {
+      users: [], rooms: [], gifts: GIFTS, content: seedContent(),
+      giftLog: [], direct: [], reports: [], otps: {}, refresh: {},
+      idempotency: {}, seq: 1000,
+    };
+    saveDb();
+  }
+  if (!db.gifts || !db.gifts.length) db.gifts = GIFTS;
+  if (!db.content) db.content = seedContent();
+}
+let saveTimer = null;
+function saveDb() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    const tmp = `${DB_PATH}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(db));
+    fs.renameSync(tmp, DB_PATH);
+  }, 50);
+}
+loadDb();
+
+const uid = () => crypto.randomUUID();
+const now = () => new Date().toISOString();
+const hash = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
+const b64u = (buf) => Buffer.from(buf).toString('base64url');
+
+function signJwt(userId) {
+  const head = b64u(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const body = b64u(JSON.stringify({
+    sub: userId, exp: Math.floor(Date.now() / 1000) + 7 * 24 * 3600,
+  }));
+  const sig = crypto.createHmac('sha256', SECRET)
+    .update(`${head}.${body}`).digest('base64url');
+  return `${head}.${body}.${sig}`;
+}
+function verifyJwt(token) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) return null;
+  const sig = crypto.createHmac('sha256', SECRET)
+    .update(`${parts[0]}.${parts[1]}`).digest('base64url');
+  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(parts[2]))) return null;
+  try {
+    const body = JSON.parse(Buffer.from(parts[1], 'base64url').toString());
+    if (body.exp < Date.now() / 1000) return null;
+    return body.sub;
+  } catch (_) { return null; }
+}
+function issueTokens(user) {
+  const refreshToken = crypto.randomBytes(32).toString('base64url');
+  db.refresh[hash(refreshToken)] = user.id;
+  saveDb();
+  return { accessToken: signJwt(user.id), refreshToken, user: pubUser(user) };
+}
+function pubUser(u) {
+  return {
+    id: u.id, funId: u.funId, name: u.name, avatarUrl: u.avatarUrl || '',
+    level: u.level || 1, vipLevel: u.vipLevel || 0, isPro: !!u.isPro,
+  };
+}
+function balance(u) {
+  return { coin: u.coin || 0, diamond: u.diamond || 0, gems: u.gems || 0 };
+}
+function findOrCreateUser({ email, name, avatarUrl, googleSub }) {
+  let u = db.users.find((x) =>
+    (googleSub && x.googleSub === googleSub) ||
+    (email && x.email === email));
+  if (!u) {
+    db.seq += 1;
+    u = {
+      id: uid(), funId: `FC${db.seq}${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      email: email || '', googleSub: googleSub || '',
+      name: name || 'Fun Chat User', avatarUrl: avatarUrl || '',
+      level: 1, vipLevel: 0, coin: 0, diamond: 0, gems: 0,
+      following: [], inventory: [], dailyDay: 0, dailyDate: '',
+      banned: false, createdAt: now(),
+    };
+    db.users.push(u);
+  } else {
+    if (name) u.name = u.name || name;
+    if (avatarUrl && !u.avatarUrl) u.avatarUrl = avatarUrl;
+    if (googleSub) u.googleSub = googleSub;
+    if (email) u.email = email;
+  }
+  saveDb();
+  return u;
+}
+
+function pubRoom(r) {
+  const host = db.users.find((u) => u.id === r.hostId);
+  return {
+    id: r.id, publicCode: r.publicCode, name: r.name,
+    onlineCount: Object.keys(r.members || {}).length,
+    hostId: r.hostId, hostName: host ? host.name : '',
+    avatarUrl: r.avatarUrl || '', language: r.language || '',
+    hashtag: r.hashtag || '', isLive: true, seatCount: 12,
+    wallpaperUrl: r.wallpaperUrl || '', announcement: r.announcement || '',
+    isLocked: !!r.locked, passwordSet: !!r.passwordHash,
+    commentsEnabled: r.commentsEnabled !== false,
+  };
+}
+function newRoom(host, name, hashtag) {
+  db.seq += 1;
+  const r = {
+    id: uid(), publicCode: `FC${db.seq}`, name, hashtag: hashtag || '',
+    hostId: host.id, avatarUrl: '', language: '', wallpaperUrl: '',
+    announcement: '', locked: false, passwordHash: '',
+    commentsEnabled: true, members: {}, bans: [],
+    seats: Array.from({ length: 12 }, (_, i) => ({
+      seatNo: i + 1, userId: null, isMuted: false, isLocked: false,
+      isCohost: i === 1,
+    })),
+    chat: [], battle: null,
+    treasure: { currentBox: 1, filledCoin: 0, fillCost: 1000, bursts: [] },
+    music: { playing: false, volume: 50, currentIndex: 0, queue: [] },
+    createdAt: now(),
+  };
+  r.seats[0].userId = host.id;
+  db.rooms.push(r);
+  saveDb();
+  return r;
+}
+const roomById = (id) => db.rooms.find((r) => r.id === id);
+const userById = (id) => db.users.find((u) => u.id === id);
+function roleOf(room, userId) {
+  if (room.hostId === userId) return 'owner';
+  const seat = room.seats.find((s) => s.userId === userId);
+  if (seat && seat.isCohost) return 'cohost';
+  return 'member';
+}
+function canManage(room, userId) {
+  const role = roleOf(room, userId);
+  return role === 'owner' || role === 'cohost';
+}
+
+function send(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    'Access-Control-Allow-Origin': CORS_ORIGIN,
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, Idempotency-Key, X-Admin-Key',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+  });
+  res.end(body);
+}
+const err = (res, status, message) => send(res, status, { message });
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; if (raw.length > 1e6) req.destroy(); });
+    req.on('end', () => {
+      try { resolve(raw ? JSON.parse(raw) : {}); } catch (_) { resolve({}); }
+    });
+  });
+}
+
+async function sendOtpEmail(email, code) {
+  if (!BREVO_API_KEY || !EMAIL_FROM) return false;
+  const r = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': BREVO_API_KEY, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sender: { email: EMAIL_FROM, name: 'Fun Chat' },
+      to: [{ email }],
+      subject: 'Fun Chat login code',
+      textContent: `Your Fun Chat login code is ${code}. It is valid for 10 minutes.`,
+    }),
+  });
+  return r.ok;
+}
+
+function rankRows(scoreByUser) {
+  return Object.entries(scoreByUser)
+    .map(([userId, score]) => ({ user: userById(userId), score }))
+    .filter((x) => x.user)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 50)
+    .map((x, i) => ({
+      rank: i + 1, userId: x.user.id, funId: x.user.funId,
+      name: x.user.name, avatarUrl: x.user.avatarUrl || '',
+      level: x.user.level || 1, score: x.score,
+    }));
+}
+function giftScores(filter) {
+  const by = {};
+  for (const g of db.giftLog) {
+    if (filter && !filter(g)) continue;
+    by[g.senderId] = (by[g.senderId] || 0) + g.coinValue;
+  }
+  return by;
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  const pathName = url.pathname.replace(/\/$/, '') || '/';
+  const method = req.method;
+  if (method === 'OPTIONS') return send(res, 200, { ok: true });
+  const body = (method === 'GET' || method === 'DELETE') ? {} : await readBody(req);
+
+  const authHeader = req.headers.authorization || '';
+  const userId = verifyJwt(authHeader.replace(/^Bearer /, ''));
+  const me = userId ? userById(userId) : null;
+  const needAuth = () => {
+    if (!me) { err(res, 401, 'Please login first.'); return false; }
+    if (me.banned) { err(res, 403, 'This account is banned.'); return false; }
+    return true;
+  };
+  const isAdmin = ADMIN_KEY &&
+    req.headers['x-admin-key'] === ADMIN_KEY;
+
+  try {
+    // ---------- Health ----------
+    if (pathName === '/' || pathName === '/health') {
+      return send(res, 200, {
+        ok: true, app: 'Fun Chat Server', version: '1.0.0',
+        database: 'ok', time: now(),
+      });
+    }
+
+    // ---------- Login: sirf Google + Gmail ----------
+    if (pathName === '/api/auth/google' && method === 'POST') {
+      const idToken = body.idToken || '';
+      if (!idToken) return err(res, 400, 'Google login token missing.');
+      const r = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+      if (!r.ok) return err(res, 401, 'Google login could not be verified.');
+      const info = await r.json();
+      if (GOOGLE_WEB_CLIENT_ID && info.aud !== GOOGLE_WEB_CLIENT_ID) {
+        return err(res, 401, 'Google login could not be verified.');
+      }
+      if (info.email_verified !== 'true' && info.email_verified !== true) {
+        return err(res, 401, 'Google email is not verified.');
+      }
+      const user = findOrCreateUser({
+        email: info.email, name: info.name,
+        avatarUrl: info.picture, googleSub: info.sub,
+      });
+      if (user.banned) return err(res, 403, 'This account is banned.');
+      return send(res, 200, issueTokens(user));
+    }
+    if (pathName === '/api/auth/email-otp/request' && method === 'POST') {
+      const email = String(body.email || '').trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+        return err(res, 400, 'Please enter a correct Gmail address.');
+      }
+      if (!BREVO_API_KEY || !EMAIL_FROM) {
+        return err(res, 503,
+          'Gmail login is not set up on the server yet. Please use Google login.');
+      }
+      const code = String(crypto.randomInt(100000, 1000000));
+      db.otps[email] = { hash: hash(code), exp: Date.now() + 10 * 60 * 1000, tries: 0 };
+      saveDb();
+      const sent = await sendOtpEmail(email, code);
+      if (!sent) return err(res, 503, 'Login code could not be sent. Please try again.');
+      return send(res, 200, { ok: true });
+    }
+    if (pathName === '/api/auth/email-otp/verify' && method === 'POST') {
+      const email = String(body.email || '').trim().toLowerCase();
+      const code = String(body.code || '').trim();
+      const rec = db.otps[email];
+      if (!rec || rec.exp < Date.now()) {
+        return err(res, 400, 'Login code expired. Please request a new code.');
+      }
+      rec.tries += 1;
+      if (rec.tries > 5) { delete db.otps[email]; saveDb(); }
+      if (hash(code) !== rec.hash) return err(res, 400, 'Wrong login code.');
+      delete db.otps[email];
+      const user = findOrCreateUser({ email, name: email.split('@')[0] });
+      if (user.banned) return err(res, 403, 'This account is banned.');
+      return send(res, 200, issueTokens(user));
+    }
+    if (pathName === '/api/auth/refresh' && method === 'POST') {
+      const key = hash(body.refreshToken || '');
+      const uidFromRefresh = db.refresh[key];
+      if (!uidFromRefresh) return err(res, 401, 'Session expired. Please login again.');
+      delete db.refresh[key];
+      const user = userById(uidFromRefresh);
+      if (!user || user.banned) return err(res, 401, 'Session expired. Please login again.');
+      return send(res, 200, issueTokens(user));
+    }
+    if (pathName === '/api/auth/logout' && method === 'POST') {
+      return send(res, 200, { ok: true });
+    }
+
+    // ---------- Me / wallet ----------
+    if (pathName === '/api/me' && method === 'GET') {
+      if (!needAuth()) return;
+      return send(res, 200, { user: pubUser(me), balance: balance(me) });
+    }
+    if (pathName === '/api/me/wallet' && method === 'GET') {
+      if (!needAuth()) return;
+      return send(res, 200, balance(me));
+    }
+    if (pathName === '/api/me/profile' && method === 'PATCH') {
+      if (!needAuth()) return;
+      const name = String(body.displayName || '').trim().slice(0, 40);
+      if (name) me.name = name;
+      saveDb();
+      return send(res, 200, { user: pubUser(me) });
+    }
+    if (pathName === '/api/me/daily-login' && method === 'POST') {
+      if (!needAuth()) return;
+      const today = new Date().toISOString().slice(0, 10);
+      if (me.dailyDate === today) {
+        return send(res, 200, {
+          coin: 0, frame: false, cycleDay: me.dailyDay || 1,
+          balance: balance(me), alreadyClaimed: true,
+        });
+      }
+      me.dailyDay = ((me.dailyDay || 0) % 7) + 1;
+      me.dailyDate = today;
+      const rewards = [6000, 10000, 0, 15000, 20000, 0, 50000];
+      const coin = rewards[me.dailyDay - 1];
+      me.coin = (me.coin || 0) + coin;
+      saveDb();
+      return send(res, 200, {
+        coin, frame: coin === 0, cycleDay: me.dailyDay, balance: balance(me),
+      });
+    }
+    if (pathName === '/api/me/received-gifts' && method === 'GET') {
+      if (!needAuth()) return;
+      const by = {};
+      for (const g of db.giftLog) {
+        if (g.receiverId === me.id) by[g.giftName] = (by[g.giftName] || 0) + g.qty;
+      }
+      return send(res, 200, Object.entries(by)
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => b.count - a.count));
+    }
+    if ((pathName === '/api/me/frames' || pathName === '/api/me/inventory') &&
+        method === 'GET') {
+      if (!needAuth()) return;
+      const kind = url.searchParams.get('kind') ||
+        (pathName.endsWith('frames') ? 'frame' : '');
+      return send(res, 200, (me.inventory || [])
+        .filter((i) => !kind || i.kind === kind)
+        .map((i) => ({ itemId: i.itemId, kind: i.kind, active: true })));
+    }
+    if (pathName === '/api/me/store/purchase' && method === 'POST') {
+      if (!needAuth()) return;
+      const item = db.content.find((c) => c.id === body.itemId);
+      if (!item || item.status !== 'published') {
+        return err(res, 404, 'This item is not available yet. No coins were deducted.');
+      }
+      if ((me.inventory || []).some((i) => i.itemId === item.id)) {
+        return send(res, 200, {
+          alreadyOwned: true, amountPaid: 0, balance: balance(me),
+        });
+      }
+      const price = item.price_coin || 0;
+      if ((me.coin || 0) < price) {
+        return err(res, 400, 'Not enough coins. No coins were deducted.');
+      }
+      me.coin -= price;
+      me.inventory = me.inventory || [];
+      me.inventory.push({ itemId: item.id, kind: item.kind, at: now() });
+      saveDb();
+      return send(res, 200, {
+        alreadyOwned: false, amountPaid: price, balance: balance(me),
+      });
+    }
+
+    // ---------- Content / gifts catalog ----------
+    if (pathName === '/api/content/manifest' && method === 'GET') {
+      const kind = url.searchParams.get('kind') || '';
+      const items = db.content
+        .filter((c) => c.status === 'published' && (!kind || c.kind === kind))
+        .map((c) => ({
+          ...c,
+          asset_url: ASSET_BASE_URL ? `${ASSET_BASE_URL}/${c.asset_key}` : '',
+        }));
+      return send(res, 200, { items });
+    }
+    if (pathName === '/api/gifts' && method === 'GET') {
+      return send(res, 200, db.gifts.filter((g) => g.enabled !== false));
+    }
+    if (pathName === '/api/gifts/send' && method === 'POST') {
+      if (!needAuth()) return;
+      const gift = db.gifts.find((g) => g.id === body.giftId);
+      const receiver = userById(body.receiverId);
+      const qty = Math.max(1, Math.min(500, parseInt(body.qty, 10) || 1));
+      if (!gift || gift.enabled === false) {
+        return err(res, 404, 'This gift is not available yet. No coins were deducted.');
+      }
+      if (!receiver) return err(res, 404, 'Receiver not found.');
+      const total = gift.priceCoin * qty;
+      if ((me.coin || 0) < total) {
+        return err(res, 400, 'Not enough coins. No coins were deducted.');
+      }
+      me.coin -= total;
+      receiver.coin = (receiver.coin || 0) + Math.floor(total / 2);
+      const room = body.roomId ? roomById(body.roomId) : null;
+      if (room) {
+        room.treasure.filledCoin += total;
+        while (room.treasure.filledCoin >= room.treasure.fillCost) {
+          room.treasure.filledCoin -= room.treasure.fillCost;
+          room.treasure.bursts.push({
+            burstId: uid(), boxNo: room.treasure.currentBox,
+            roomId: room.id, claimedBy: [],
+          });
+          room.treasure.currentBox =
+            (room.treasure.currentBox % 20) + 1;
+          room.treasure.fillCost = 1000 * room.treasure.currentBox;
+        }
+        if (room.battle && room.battle.status === 'active') {
+          const seat = room.seats.find((s) => s.userId === receiver.id);
+          if (seat && seat.seatNo <= 6) room.battle.scoreA += total;
+          else if (seat) room.battle.scoreB += total;
+        }
+      }
+      db.giftLog.push({
+        id: uid(), senderId: me.id, receiverId: receiver.id,
+        giftId: gift.id, giftName: gift.name, qty, coinValue: total,
+        roomId: body.roomId || '', createdAt: now(),
+      });
+      saveDb();
+      return send(res, 200, { ok: true, balance: balance(me) });
+    }
+
+    // ---------- Rooms ----------
+    if (pathName === '/api/rooms' && method === 'GET') {
+      return send(res, 200, db.rooms.map(pubRoom));
+    }
+    if (pathName === '/api/rooms/mine' && method === 'GET') {
+      if (!needAuth()) return;
+      return send(res, 200,
+        db.rooms.filter((r) => r.hostId === me.id).map(pubRoom));
+    }
+    if (pathName === '/api/rooms' && method === 'POST') {
+      if (!needAuth()) return;
+      const existing = db.rooms.find((r) => r.hostId === me.id);
+      if (existing) return send(res, 200, { room: pubRoom(existing) });
+      const name = String(body.name || '').trim().slice(0, 60);
+      if (!name) return err(res, 400, 'Room name is required.');
+      const room = newRoom(me, name, String(body.hashtag || '').slice(0, 40));
+      return send(res, 201, { room: pubRoom(room) });
+    }
+
+    const roomMatch = pathName.match(/^\/api\/rooms\/([^/]+)(\/.*)?$/);
+    if (roomMatch) {
+      const room = roomById(roomMatch[1]);
+      if (!room) return err(res, 404, 'Room not found.');
+      const sub = roomMatch[2] || '';
+      if (sub === '' && method === 'GET') {
+        return send(res, 200, { room: pubRoom(room) });
+      }
+      if (!needAuth()) return;
+      if (sub === '/join' && method === 'POST') {
+        if ((room.bans || []).includes(me.id)) {
+          return err(res, 403, 'You are banned from this room.');
+        }
+        if (room.passwordHash && room.hostId !== me.id &&
+            hash(body.password || '') !== room.passwordHash) {
+          return err(res, 403, 'Wrong room password.');
+        }
+        room.members[me.id] = now();
+        saveDb();
+        return send(res, 200, { role: roleOf(room, me.id), room: pubRoom(room) });
+      }
+      if (sub === '/leave' && method === 'POST') {
+        delete room.members[me.id];
+        for (const s of room.seats) if (s.userId === me.id && room.hostId !== me.id) s.userId = null;
+        saveDb();
+        return send(res, 200, { ok: true });
+      }
+      if (sub === '/seats' && method === 'GET') {
+        return send(res, 200, room.seats);
+      }
+      const seatMatch = sub.match(/^\/seats\/(\d+)(\/(remove|assign|lock))?$/);
+      if (seatMatch && method === 'POST') {
+        const seat = room.seats[parseInt(seatMatch[1], 10) - 1];
+        if (!seat) return err(res, 404, 'Seat not found.');
+        const action = seatMatch[3] || '';
+        if (action === 'remove') {
+          if (!canManage(room, me.id) && seat.userId !== me.id) {
+            return err(res, 403, 'Only the Host or Co-Host can do this.');
+          }
+          seat.userId = null;
+        } else if (action === 'assign') {
+          if (!canManage(room, me.id)) return err(res, 403, 'Only the Host or Co-Host can do this.');
+          for (const s of room.seats) if (s.userId === body.userId) s.userId = null;
+          seat.userId = body.userId;
+        } else if (action === 'lock') {
+          if (!canManage(room, me.id)) return err(res, 403, 'Only the Host or Co-Host can do this.');
+          seat.isLocked = !!body.locked;
+          if (seat.isLocked) seat.userId = null;
+        } else {
+          if (seat.isLocked) return err(res, 403, 'This seat is locked.');
+          if (seat.userId && seat.userId !== me.id) {
+            return err(res, 409, 'This seat is already taken.');
+          }
+          for (const s of room.seats) if (s.userId === me.id) s.userId = null;
+          seat.userId = me.id;
+          seat.isMuted = false;
+        }
+        room.members[me.id] = now();
+        saveDb();
+        return send(res, 200, { ok: true, seats: room.seats });
+      }
+      if (sub === '/chat' && method === 'GET') {
+        return send(res, 200, room.chat.slice(-80));
+      }
+      if (sub === '/chat' && method === 'POST') {
+        const text = String(body.body || '').trim().slice(0, 250);
+        if (!text) return err(res, 400, 'Message is empty.');
+        const msg = { id: uid(), userId: me.id, body: text, createdAt: now() };
+        room.chat.push(msg);
+        if (room.chat.length > 500) room.chat = room.chat.slice(-500);
+        room.members[me.id] = now();
+        saveDb();
+        return send(res, 201, msg);
+      }
+      if (sub === '/chat/clear' && method === 'POST') {
+        if (!canManage(room, me.id)) return err(res, 403, 'Only the Host or Co-Host can do this.');
+        room.chat = [];
+        saveDb();
+        return send(res, 200, { ok: true });
+      }
+      if (sub === '/mute' && method === 'POST') {
+        const targetId = body.userId || me.id;
+        if (targetId !== me.id && !canManage(room, me.id)) {
+          return err(res, 403, 'Only the Host or Co-Host can do this.');
+        }
+        const seat = room.seats.find((s) => s.userId === targetId);
+        if (seat) seat.isMuted = !!body.muted;
+        saveDb();
+        return send(res, 200, { ok: true });
+      }
+      if ((sub === '/kick' || sub === '/ban') && method === 'POST') {
+        if (!canManage(room, me.id)) return err(res, 403, 'Only the Host or Co-Host can do this.');
+        delete room.members[body.userId];
+        for (const s of room.seats) if (s.userId === body.userId) s.userId = null;
+        if (sub === '/ban' && !room.bans.includes(body.userId)) {
+          room.bans.push(body.userId);
+        }
+        saveDb();
+        return send(res, 200, { ok: true });
+      }
+      if (sub === '/settings' && method === 'PATCH') {
+        if (!canManage(room, me.id)) return err(res, 403, 'Only the Host or Co-Host can do this.');
+        if (typeof body.name === 'string' && body.name.trim()) room.name = body.name.trim().slice(0, 60);
+        if (typeof body.announcement === 'string') room.announcement = body.announcement.slice(0, 200);
+        if (typeof body.wallpaperUrl === 'string') room.wallpaperUrl = body.wallpaperUrl;
+        if (typeof body.commentsEnabled === 'boolean') room.commentsEnabled = body.commentsEnabled;
+        if (typeof body.locked === 'boolean') room.locked = body.locked;
+        if (typeof body.password === 'string') {
+          room.passwordHash = body.password ? hash(body.password) : '';
+        }
+        saveDb();
+        return send(res, 200, { room: pubRoom(room) });
+      }
+      if (sub === '/voice-token' && method === 'POST') {
+        const seat = room.seats.find((s) => s.userId === me.id);
+        return send(res, 200, {
+          canPublish: !!(seat && !seat.isMuted),
+          configured: false,
+        });
+      }
+      if (sub === '/treasure' && method === 'GET') {
+        return send(res, 200, {
+          currentBox: room.treasure.currentBox,
+          filledCoin: room.treasure.filledCoin,
+          fillCost: room.treasure.fillCost,
+          pendingBursts: room.treasure.bursts
+            .filter((b) => !b.claimedBy.includes(me.id))
+            .map((b) => ({ burstId: b.burstId, boxNo: b.boxNo })),
+        });
+      }
+      if (sub === '/battles/active' && method === 'GET') {
+        if (room.battle && room.battle.status === 'active' &&
+            Date.parse(room.battle.endsAt) < Date.now()) {
+          room.battle.status = 'finished';
+          room.battle.winnerTeam =
+            room.battle.scoreA > room.battle.scoreB ? 'A'
+            : room.battle.scoreB > room.battle.scoreA ? 'B' : 'draw';
+          saveDb();
+        }
+        return send(res, 200, { battle: room.battle });
+      }
+      if (sub === '/battles' && method === 'POST') {
+        if (!canManage(room, me.id)) return err(res, 403, 'Only the Host or Co-Host can start a battle.');
+        const minutes = Math.max(1, Math.min(30, parseInt(body.durationMinutes, 10) || 5));
+        room.battle = {
+          id: uid(), status: 'active', scoreA: 0, scoreB: 0,
+          endsAt: new Date(Date.now() + minutes * 60000).toISOString(),
+          winnerTeam: null,
+        };
+        saveDb();
+        return send(res, 201, { battle: room.battle });
+      }
+      const settle = sub.match(/^\/battles\/([^/]+)\/settle$/);
+      if (settle && method === 'POST') {
+        if (room.battle && room.battle.id === settle[1]) {
+          room.battle.status = 'finished';
+          room.battle.winnerTeam =
+            room.battle.scoreA > room.battle.scoreB ? 'A'
+            : room.battle.scoreB > room.battle.scoreA ? 'B' : 'draw';
+          saveDb();
+        }
+        return send(res, 200, { battle: room.battle });
+      }
+      return err(res, 404, 'Not found.');
+    }
+    const claimMatch = pathName.match(/^\/api\/treasure\/bursts\/([^/]+)\/claim$/);
+    if (claimMatch && method === 'POST') {
+      if (!needAuth()) return;
+      for (const room of db.rooms) {
+        const burst = room.treasure.bursts.find((b) => b.burstId === claimMatch[1]);
+        if (burst) {
+          const seated = room.seats.some((s) => s.userId === me.id);
+          if (!seated) return err(res, 403, 'Only seated users can claim the treasure.');
+          if (burst.claimedBy.includes(me.id)) {
+            return send(res, 200, { ok: true, alreadyClaimed: true, balance: balance(me) });
+          }
+          burst.claimedBy.push(me.id);
+          me.coin = (me.coin || 0) + 1000;
+          saveDb();
+          return send(res, 200, { ok: true, coin: 1000, balance: balance(me) });
+        }
+      }
+      return err(res, 404, 'Treasure not found.');
+    }
+
+    // ---------- Users / social / inbox ----------
+    if (pathName === '/api/users/search' && method === 'GET') {
+      if (!needAuth()) return;
+      const q = (url.searchParams.get('q') || '').toLowerCase();
+      return send(res, 200, db.users
+        .filter((u) => u.id !== me.id &&
+          (u.name.toLowerCase().includes(q) || u.funId.toLowerCase() === q))
+        .slice(0, 30).map(pubUser));
+    }
+    const userMatch = pathName.match(/^\/api\/users\/([^/]+)(\/(follow|unfollow|following))?$/);
+    if (userMatch) {
+      const target = userById(userMatch[1]);
+      if (!target) return err(res, 404, 'User not found.');
+      const action = userMatch[3] || '';
+      if (!action && method === 'GET') return send(res, 200, pubUser(target));
+      if (!needAuth()) return;
+      if (action === 'following' && method === 'GET') {
+        return send(res, 200, {
+          following: (target.following || [])
+            .map(userById).filter(Boolean).map(pubUser),
+        });
+      }
+      if (action === 'follow' && method === 'POST') {
+        me.following = me.following || [];
+        if (!me.following.includes(target.id)) me.following.push(target.id);
+        saveDb();
+        return send(res, 200, { ok: true });
+      }
+      if (action === 'unfollow' && method === 'POST') {
+        me.following = (me.following || []).filter((id) => id !== target.id);
+        saveDb();
+        return send(res, 200, { ok: true });
+      }
+    }
+    if (pathName === '/api/inbox' && method === 'GET') {
+      if (!needAuth()) return;
+      const peers = {};
+      for (const m of db.direct) {
+        if (m.fromId !== me.id && m.toId !== me.id) continue;
+        const peerId = m.fromId === me.id ? m.toId : m.fromId;
+        peers[peerId] = m;
+      }
+      return send(res, 200, Object.entries(peers).map(([peerId, m]) => {
+        const peer = userById(peerId);
+        return {
+          peerId, peerName: peer ? peer.name : '',
+          peerAvatarUrl: peer ? peer.avatarUrl || '' : '',
+          lastBody: m.body, unread: 0, lastAt: m.createdAt,
+        };
+      }));
+    }
+    const inboxMatch = pathName.match(/^\/api\/inbox\/([^/]+)$/);
+    if (inboxMatch) {
+      if (!needAuth()) return;
+      const peerId = inboxMatch[1];
+      if (method === 'GET') {
+        return send(res, 200, db.direct
+          .filter((m) =>
+            (m.fromId === me.id && m.toId === peerId) ||
+            (m.fromId === peerId && m.toId === me.id))
+          .slice(-100)
+          .map((m) => ({
+            id: m.id, userId: m.fromId, body: m.body, createdAt: m.createdAt,
+          })));
+      }
+      if (method === 'POST') {
+        const text = String(body.body || '').trim().slice(0, 1000);
+        if (!text) return err(res, 400, 'Message is empty.');
+        const msg = {
+          id: uid(), fromId: me.id, toId: peerId, body: text, createdAt: now(),
+        };
+        db.direct.push(msg);
+        saveDb();
+        return send(res, 201, {
+          id: msg.id, userId: me.id, body: text, createdAt: msg.createdAt,
+        });
+      }
+    }
+
+    // ---------- Leaderboard / diary / music / games ----------
+    const lbRoom = pathName.match(
+      /^\/api\/leaderboard\/gifting\/rooms\/([^/]+)\/top-gifters$/);
+    if (lbRoom && method === 'GET') {
+      return send(res, 200, {
+        gifters: rankRows(giftScores((g) => g.roomId === lbRoom[1])),
+      });
+    }
+    const lbMatch = pathName.match(/^\/api\/leaderboard\/([^/]+)$/);
+    if (lbMatch && method === 'GET') {
+      const category = lbMatch[1];
+      let by;
+      if (category === 'top_receiver' || category === 'charm') {
+        by = {};
+        for (const g of db.giftLog) by[g.receiverId] = (by[g.receiverId] || 0) + g.coinValue;
+      } else if (category === 'top_chatroom' || category === 'chatroom') {
+        by = {};
+        for (const g of db.giftLog) {
+          const room = roomById(g.roomId);
+          if (room) by[room.hostId] = (by[room.hostId] || 0) + g.coinValue;
+        }
+      } else {
+        by = giftScores(null);
+      }
+      return send(res, 200, { rankings: rankRows(by) });
+    }
+    if (pathName === '/api/diary/progress' && method === 'GET') {
+      if (!needAuth()) return;
+      const today = new Date().toISOString().slice(0, 10);
+      const giftCoins = db.giftLog
+        .filter((g) => g.senderId === me.id &&
+          g.createdAt.slice(0, 10) === today)
+        .reduce((s, g) => s + g.coinValue, 0);
+      return send(res, 200, {
+        giftCoins, targetCoins: 50000,
+        claimed: me.diaryDate === today, enabled: true,
+      });
+    }
+    if (pathName === '/api/diary/claim' && method === 'POST') {
+      if (!needAuth()) return;
+      const today = new Date().toISOString().slice(0, 10);
+      if (me.diaryDate === today) return err(res, 400, 'Already claimed today.');
+      me.diaryDate = today;
+      me.coin = (me.coin || 0) + 5000;
+      saveDb();
+      return send(res, 200, { ok: true, coin: 5000, balance: balance(me) });
+    }
+    const musicMatch = pathName.match(/^\/api\/music\/rooms\/([^/]+)(\/control)?$/);
+    if (musicMatch) {
+      const room = roomById(musicMatch[1]);
+      if (!room) return err(res, 404, 'Room not found.');
+      if (method === 'GET') return send(res, 200, room.music);
+      if (!needAuth()) return;
+      if (body.action === 'play') room.music.playing = true;
+      if (body.action === 'pause') room.music.playing = false;
+      if (body.action === 'next') room.music.currentIndex += 1;
+      if (typeof body.volume === 'number') {
+        room.music.volume = Math.max(0, Math.min(100, body.volume));
+      }
+      saveDb();
+      return send(res, 200, room.music);
+    }
+    const gameMatch = pathName.match(/^\/api\/games\/([^/]+)\/(current|bets)$/);
+    if (gameMatch) {
+      if (!needAuth()) return;
+      const items = {
+        greedy_lion: ['Lion', 'Tiger', 'Elephant', 'Monkey', 'Panda', 'Rabbit', 'Fox', 'Bear'],
+        garden_greedy: ['Apple', 'Mango', 'Banana', 'Grapes', 'Orange', 'Papaya', 'Guava', 'Melon'],
+        speed_prediction: ['Car', 'Bike', 'Bus', 'Truck', 'Train', 'Boat', 'Plane', 'Cycle'],
+      }[gameMatch[1]] || ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight'];
+      if (gameMatch[2] === 'current' && method === 'GET') {
+        const slot = Math.floor(Date.now() / 60000);
+        return send(res, 200, {
+          roundId: `${gameMatch[1]}-${slot}`,
+          endsAt: new Date((slot + 1) * 60000).toISOString(),
+          minBet: 100, maxBet: 1000000,
+          rules: {
+            maxSelections: 6,
+            items: items.map((name, i) => ({
+              id: String(i), name, multiplier: 8,
+            })),
+          },
+          lastResult: { outcome: String(slot % items.length) },
+        });
+      }
+      if (gameMatch[2] === 'bets' && method === 'POST') {
+        const selections = Array.isArray(body.selections) ? body.selections : [];
+        const total = selections.reduce(
+          (s, x) => s + Math.max(0, parseInt(x.amount, 10) || 0), 0);
+        if (total < 100) return err(res, 400, 'Minimum bet is 100 coins.');
+        if ((me.coin || 0) < total) return err(res, 400, 'Not enough coins.');
+        me.coin -= total;
+        const slot = Math.floor(Date.now() / 60000);
+        const outcome = String(slot % items.length);
+        let payout = 0;
+        for (const sel of selections) {
+          if (String(sel.outcome) === outcome) {
+            payout += (parseInt(sel.amount, 10) || 0) * 8;
+          }
+        }
+        me.coin += payout;
+        db.gameLog = db.gameLog || [];
+        db.gameLog.push({
+          id: uid(), userId: me.id, game: gameMatch[1],
+          amount: total, payout, createdAt: now(),
+        });
+        saveDb();
+        return send(res, 200, { ok: true, payout, balance: balance(me) });
+      }
+    }
+    if (pathName === '/api/games/history' && method === 'GET') {
+      if (!needAuth()) return;
+      return send(res, 200,
+        (db.gameLog || []).filter((g) => g.userId === me.id).slice(-100));
+    }
+
+    // ---------- Admin (Admin panel ke liye) ----------
+    if (pathName.startsWith('/api/admin/')) {
+      if (!isAdmin) return err(res, 401, 'Admin key is wrong.');
+      if (pathName === '/api/admin/dashboard' && method === 'GET') {
+        return send(res, 200, {
+          users: db.users.length, rooms: db.rooms.length,
+          gifts: db.giftLog.length,
+          coinsGifted: db.giftLog.reduce((s, g) => s + g.coinValue, 0),
+        });
+      }
+      if (pathName === '/api/admin/users' && method === 'GET') {
+        return send(res, 200, db.users.map((u) => ({
+          ...pubUser(u), email: u.email, balance: balance(u),
+          banned: !!u.banned, createdAt: u.createdAt,
+        })));
+      }
+      const adminUser = pathName.match(/^\/api\/admin\/users\/([^/]+)\/(ban|unban)$/);
+      if (adminUser && method === 'POST') {
+        const target = userById(adminUser[1]);
+        if (!target) return err(res, 404, 'User not found.');
+        target.banned = adminUser[2] === 'ban';
+        saveDb();
+        return send(res, 200, { ok: true });
+      }
+      if (pathName === '/api/admin/wallet/adjust' && method === 'POST') {
+        const target = db.users.find((u) =>
+          u.id === body.userId || u.funId === body.userId ||
+          u.name === body.userId);
+        if (!target) return err(res, 404, 'User not found.');
+        const amount = parseInt(body.amount, 10) || 0;
+        target.coin = Math.max(0, (target.coin || 0) + amount);
+        saveDb();
+        return send(res, 200, { ok: true, balance: balance(target) });
+      }
+      if (pathName === '/api/admin/rooms' && method === 'GET') {
+        return send(res, 200, db.rooms.map(pubRoom));
+      }
+      const adminRoom = pathName.match(/^\/api\/admin\/rooms\/([^/]+)\/(close|lock|unlock)$/);
+      if (adminRoom && method === 'POST') {
+        const room = roomById(adminRoom[1]);
+        if (!room) return err(res, 404, 'Room not found.');
+        if (adminRoom[2] === 'close') {
+          db.rooms = db.rooms.filter((r) => r.id !== room.id);
+        } else {
+          room.locked = adminRoom[2] === 'lock';
+        }
+        saveDb();
+        return send(res, 200, { ok: true });
+      }
+      if (pathName === '/api/admin/content' && method === 'GET') {
+        return send(res, 200, db.content);
+      }
+      const adminContent = pathName.match(/^\/api\/admin\/content\/(.+)$/);
+      if (adminContent && (method === 'PATCH' || method === 'POST')) {
+        const item = db.content.find(
+          (c) => c.id === decodeURIComponent(adminContent[1]));
+        if (!item) return err(res, 404, 'Item not found.');
+        if (body.status) item.status = body.status;
+        if (typeof body.price_coin === 'number') item.price_coin = body.price_coin;
+        if (typeof body.priceCoin === 'number') item.price_coin = body.priceCoin;
+        saveDb();
+        return send(res, 200, item);
+      }
+      if (pathName === '/api/admin/gifts' && method === 'GET') {
+        return send(res, 200, db.gifts);
+      }
+      const adminGift = pathName.match(/^\/api\/admin\/gifts\/(.+)$/);
+      if (adminGift && (method === 'PATCH' || method === 'POST')) {
+        const gift = db.gifts.find(
+          (g) => g.id === decodeURIComponent(adminGift[1]));
+        if (!gift) return err(res, 404, 'Gift not found.');
+        if (typeof body.enabled === 'boolean') gift.enabled = body.enabled;
+        if (typeof body.priceCoin === 'number') gift.priceCoin = body.priceCoin;
+        saveDb();
+        return send(res, 200, gift);
+      }
+      if (pathName === '/api/admin/reports' && method === 'GET') {
+        return send(res, 200, db.reports || []);
+      }
+      const adminReport = pathName.match(/^\/api\/admin\/reports\/([^/]+)\/resolve$/);
+      if (adminReport && method === 'POST') {
+        const report = (db.reports || []).find((r) => r.id === adminReport[1]);
+        if (report) report.resolved = true;
+        saveDb();
+        return send(res, 200, { ok: true });
+      }
+      return err(res, 404, 'Not found.');
+    }
+
+    return err(res, 404, 'Not found.');
+  } catch (e) {
+    console.error(e);
+    return err(res, 500, 'Server error. Please try again.');
+  }
+});
+
+server.listen(PORT, () => {
+  console.log(`Fun Chat server chal raha hai port ${PORT} par`);
+});

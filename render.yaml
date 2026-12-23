@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: fun-chat-server
+    env: node
+    plan: free
+    buildCommand: echo "koi build nahi, halka server hai"
+    startCommand: node server.js
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ADMIN_KEY
+        sync: false
+      - key: GOOGLE_WEB_CLIENT_ID
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: ASSET_BASE_URL
+        sync: false
