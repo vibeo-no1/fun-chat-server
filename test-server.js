@@ -59,6 +59,16 @@ function check(name, ok) {
     check('health', r.json.ok === true);
     r = await call('GET', '/api/me');
     check('me + wallet', r.json.user.funId === 'FC1001' && r.json.balance.coin === 100000);
+    r = await call('PATCH', '/api/me/profile', {
+      displayName: 'ʀᴏꜱᴇ ʜᴀʀᴛ 💖', handle: '@rosehart', bio: 'Music lover',
+      avatarUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      coverUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    });
+    check('profile fancy naam handle bio dp banner',
+      r.json.user.name.includes('💖') && r.json.user.handle === 'rosehart' &&
+      r.json.user.bio === 'Music lover' &&
+      r.json.user.avatarUrl.startsWith('data:image/') &&
+      r.json.user.coverUrl.startsWith('data:image/'));
     r = await call('POST', '/api/rooms', { name: 'Test Room', hashtag: 'Fun', seatCount: 12 });
     const roomId = r.json.room.id;
     check('room bana 12 seat', !!roomId && r.json.room.seatCount === 12);
@@ -133,6 +143,31 @@ function check(name, ok) {
     check('frame khareeda 50000 kata', r.json.amountPaid === 50000);
     r = await call('POST', '/api/auth/email-otp/request', { email: 'a@gmail.com' });
     check('gmail setup na ho to saaf error', r.status === 503);
+    // Leaderboard: naam/DP/broad gifting se, click ke liye ID sath
+    r = await call('GET', '/api/leaderboard/top_gifter?period=daily');
+    check('top gifter ID ke sath', r.json.rankings.length > 0 &&
+      r.json.rankings[0].userId === user.id && r.json.rankings[0].score > 0);
+    r = await call('GET', '/api/leaderboard/top_chat_room?period=daily');
+    check('top broad roomId ke sath', r.json.rankings.length > 0 &&
+      r.json.rankings[0].roomId === roomId &&
+      r.json.rankings[0].name === 'Test Room' &&
+      r.json.rankings[0].userId === user.id);
+    r = await call('GET', '/api/leaderboard/top_battle_supporter?period=daily');
+    check('top battle sirf battle gift', r.json.rankings.length > 0 &&
+      r.json.rankings[0].userId === user.id);
+    r = await call('GET', '/api/leaderboard/top_gifter?period=today');
+    check('leaderboard today gift hai', r.json.rankings.length > 0);
+    r = await call('GET', '/api/leaderboard/top_gifter?period=yesterday');
+    check('leaderboard yesterday kal ka gift nahi', r.json.rankings.length === 0);
+    r = await call('GET', '/api/leaderboard/top_gifter?period=7day');
+    check('leaderboard 7 day gift hai', r.json.rankings.length > 0);
+    r = await call('GET', `/api/rooms/${roomId}/battles/active`);
+    check('battle patti host naam monthly rank',
+      r.json.battle.leftHostName.includes('💖') &&
+      r.json.battle.leftMonthlyRank === 1);
+    r = await call('GET', '/api/leaderboard/top_cp?period=daily');
+    check('top cp abhi khali nakli nahi',
+      Array.isArray(r.json.rankings) && r.json.rankings.length === 0);
     r = await call('GET', '/api/admin/dashboard', null, { 'X-Admin-Key': 'galat' });
     check('galat admin key band', r.status === 401);
   } finally {

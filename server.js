@@ -207,6 +207,59 @@ function canManage(room, userId) {
 // team: Host/Co-Host (seat 1-2) battle se bahar. Pehli teamSize
 // guest seat = Red, uske baad ki teamSize guest seat = Blue.
 // every_user: har baithe user ka apna score.
+// Leaderboard din Dubai time se: raat 12 baje reset.
+function dubaiDate(value) {
+  const d = value ? new Date(value) : new Date();
+  if (Number.isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Dubai', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(d);
+}
+function shiftDate(dateText, days) {
+  const d = new Date(`${dateText}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+function giftsForPeriod(period) {
+  const today = dubaiDate();
+  if (period === 'yesterday') {
+    const y = shiftDate(today, -1);
+    return db.giftLog.filter((g) => dubaiDate(g.createdAt) === y);
+  }
+  if (period === '7day' || period === '7days' || period === 'weekly') {
+    const from = shiftDate(today, -6);
+    return db.giftLog.filter((g) => {
+      const d = dubaiDate(g.createdAt);
+      return d >= from && d <= today;
+    });
+  }
+  if (period === 'monthly' || period === 'month') {
+    return db.giftLog.filter((g) => dubaiDate(g.createdAt).slice(0, 7) === today.slice(0, 7));
+  }
+  if (period === 'all') return db.giftLog;
+  // today / daily (purana naam bhi)
+  return db.giftLog.filter((g) => dubaiDate(g.createdAt) === today);
+}
+function monthlyRoomRank(roomId) {
+  if (!roomId) return 0;
+  const byRoom = {};
+  for (const g of giftsForPeriod('monthly')) {
+    if (g.roomId) byRoom[g.roomId] = (byRoom[g.roomId] || 0) + g.coinValue;
+  }
+  const sorted = Object.entries(byRoom).sort((a, b) => b[1] - a[1]);
+  const i = sorted.findIndex(([id]) => id === roomId);
+  return i < 0 ? 0 : i + 1;
+}
+function battleSide(roomId) {
+  const room = roomId ? roomById(roomId) : null;
+  if (!room) return { hostName: '', hostAvatarUrl: '', monthlyRank: 0 };
+  const host = userById(room.hostId);
+  return {
+    hostName: host ? host.name : '',
+    hostAvatarUrl: (host && host.avatarUrl) || room.avatarUrl || '',
+    monthlyRank: monthlyRoomRank(room.id),
+  };
+}
 function finishBattle(b) {
   if (!b || b.status !== 'active') return b;
   b.status = 'finished';
@@ -235,12 +288,24 @@ function battleForRoom(room) {
     }
     saveDb();
   }
-  // Dusre room ko apna score left (scoreA) dikhe.
-  if (b.mode === 'other_room' && b.roomBId === room.id) {
-    return { ...b, scoreA: b.scoreB, scoreB: b.scoreA,
-      opponentRoomId: b.roomAId, opponentRoomName: b.roomAName };
-  }
-  return b;
+  // Dusre room ko apna score left (scoreA) dikhe. Dono side
+  // chatroom host ki DP/naam + monthly ranking patti ke liye.
+  const swapped = b.mode === 'other_room' && b.roomBId === room.id;
+  const leftRoomId = swapped ? b.roomBId : (b.roomAId || room.id);
+  const rightRoomId = swapped ? b.roomAId : b.roomBId;
+  const left = battleSide(leftRoomId);
+  const right = battleSide(rightRoomId);
+  return {
+    ...b,
+    scoreA: swapped ? b.scoreB : b.scoreA,
+    scoreB: swapped ? b.scoreA : b.scoreB,
+    opponentRoomId: swapped ? b.roomAId : b.opponentRoomId,
+    opponentRoomName: swapped ? b.roomAName : b.opponentRoomName,
+    leftHostName: left.hostName, leftHostAvatarUrl: left.hostAvatarUrl,
+    leftMonthlyRank: left.monthlyRank,
+    rightHostName: right.hostName, rightHostAvatarUrl: right.hostAvatarUrl,
+    rightMonthlyRank: right.monthlyRank,
+  };
 }
 
 function send(res, status, data) {
@@ -516,6 +581,7 @@ const server = http.createServer(async (req, res) => {
       me.coin -= total;
       receiver.coin = (receiver.coin || 0) + Math.floor(total / 2);
       const room = body.roomId ? roomById(body.roomId) : null;
+      let battleGift = false;
       if (room) {
         room.treasure.filledCoin += total;
         while (room.treasure.filledCoin >= room.treasure.fillCost) {
@@ -530,6 +596,7 @@ const server = http.createServer(async (req, res) => {
         }
         if (room.battle && room.battle.status === 'active' &&
             Date.parse(room.battle.endsAt) >= Date.now()) {
+          battleGift = true;
           const b = room.battle;
           const seat = room.seats.find((s) => s.userId === receiver.id);
           if (b.mode === 'other_room') {
@@ -564,7 +631,7 @@ const server = http.createServer(async (req, res) => {
       db.giftLog.push({
         id: uid(), senderId: me.id, receiverId: receiver.id,
         giftId: gift.id, giftName: gift.name, qty, coinValue: total,
-        roomId: body.roomId || '', createdAt: now(),
+        roomId: body.roomId || '', battleGift, createdAt: now(),
       });
       saveDb();
       return send(res, 200, { ok: true, balance: balance(me) });
@@ -924,20 +991,67 @@ const server = http.createServer(async (req, res) => {
     const lbMatch = pathName.match(/^\/api\/leaderboard\/([^/]+)$/);
     if (lbMatch && method === 'GET') {
       const category = lbMatch[1];
-      let by;
+      // Today / Yesterday / 7 Day: Dubai din ke hisaab se
+      // gifting gini jati hai. Gifting badlegi to naam/DP/broad
+      // apne aap badlenge; frame app me category+rank se pakke
+      // hain, yaha se nahi aate.
+      const gifts = giftsForPeriod(url.searchParams.get('period') || 'today');
+      let rankings;
       if (category === 'top_receiver' || category === 'charm') {
-        by = {};
-        for (const g of db.giftLog) by[g.receiverId] = (by[g.receiverId] || 0) + g.coinValue;
-      } else if (category === 'top_chatroom' || category === 'chatroom') {
-        by = {};
-        for (const g of db.giftLog) {
-          const room = roomById(g.roomId);
-          if (room) by[room.hostId] = (by[room.hostId] || 0) + g.coinValue;
+        const by = {};
+        for (const g of gifts) {
+          by[g.receiverId] = (by[g.receiverId] || 0) + g.coinValue;
         }
+        rankings = rankRows(by);
+      } else if (category === 'top_chat_room' ||
+          category === 'top_chatroom' || category === 'chatroom') {
+        // Top broad: broad me hue gift ka kul. Naam/DP broad ke,
+        // sath me roomId taki click par broad ke andar ja sake,
+        // aur host ki ID bhi.
+        const byRoom = {};
+        for (const g of gifts) {
+          if (g.roomId && roomById(g.roomId)) {
+            byRoom[g.roomId] = (byRoom[g.roomId] || 0) + g.coinValue;
+          }
+        }
+        rankings = Object.entries(byRoom)
+          .map(([roomId, score]) => ({ room: roomById(roomId), score }))
+          .filter((x) => x.room)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 50)
+          .map((x, i) => {
+            const host = userById(x.room.hostId);
+            return {
+              rank: i + 1, roomId: x.room.id,
+              userId: x.room.hostId, funId: host ? host.funId : '',
+              name: x.room.name,
+              avatarUrl: x.room.avatarUrl || (host ? host.avatarUrl || '' : ''),
+              level: host ? host.level || 1 : 1,
+              subtitle: host ? host.name : '',
+              score: x.score,
+            };
+          });
+      } else if (category === 'top_battle_supporter' ||
+          category === 'top_battle' || category === 'battle') {
+        // Sirf battle chalte samay bheje gift gine jayenge.
+        const by = {};
+        for (const g of gifts) {
+          if (g.battleGift) by[g.senderId] = (by[g.senderId] || 0) + g.coinValue;
+        }
+        rankings = rankRows(by);
+      } else if (category === 'top_cp' || category === 'cp') {
+        // CP system abhi bana nahi hai: nakli jodi nahi dikhayenge,
+        // asli khali list. CP bante hi yaha dono ID ke sath aayega.
+        rankings = [];
       } else {
-        by = giftScores(null);
+        // top_gifter: gift bhejne wale ka kul.
+        const by = {};
+        for (const g of gifts) {
+          by[g.senderId] = (by[g.senderId] || 0) + g.coinValue;
+        }
+        rankings = rankRows(by);
       }
-      return send(res, 200, { rankings: rankRows(by) });
+      return send(res, 200, { rankings });
     }
     if (pathName === '/api/diary/progress' && method === 'GET') {
       if (!needAuth()) return;
