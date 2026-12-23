@@ -62,6 +62,17 @@ function seedContent() {
   return items;
 }
 
+function seedGames() {
+  return [
+    { id: 'greedy_lion', name: 'Greedy Lion', enabled: true,
+      minBet: 100, maxBet: 1000000, multiplier: 8, maxSelections: 6 },
+    { id: 'garden_greedy', name: 'Greedy Fruits', enabled: true,
+      minBet: 100, maxBet: 1000000, multiplier: 8, maxSelections: 6 },
+    { id: 'speed_prediction', name: 'Greedy Animals', enabled: true,
+      minBet: 100, maxBet: 1000000, multiplier: 8, maxSelections: 6 },
+  ];
+}
+
 let db;
 function loadDb() {
   try {
@@ -70,12 +81,25 @@ function loadDb() {
     db = {
       users: [], rooms: [], gifts: GIFTS, content: seedContent(),
       giftLog: [], direct: [], reports: [], otps: {}, refresh: {},
+      notices: [], announcements: [], banners: [], games: seedGames(),
+      agencyTransfers: [], gmailUnlocks: [], adminLog: [],
       idempotency: {}, seq: 1000,
     };
     saveDb();
   }
   if (!db.gifts || !db.gifts.length) db.gifts = GIFTS;
   if (!db.content) db.content = seedContent();
+  // Naye Admin control ke hisse: purane data par bhi apne aap ban jayein.
+  for (const k of ['notices', 'announcements', 'banners',
+    'agencyTransfers', 'gmailUnlocks', 'adminLog']) {
+    if (!Array.isArray(db[k])) db[k] = [];
+  }
+  if (!Array.isArray(db.games) || !db.games.length) db.games = seedGames();
+  for (const g of seedGames()) {
+    if (!db.games.some((x) => x.id === g.id)) db.games.push(g);
+  }
+  if (!db.otps) db.otps = {};
+  if (!db.refresh) db.refresh = {};
 }
 let saveTimer = null;
 function saveDb() {
@@ -126,6 +150,7 @@ function pubUser(u) {
     bio: u.bio || '', avatarUrl: u.avatarUrl || '',
     coverUrl: u.coverUrl || '',
     level: u.level || 1, vipLevel: u.vipLevel || 0, isPro: !!u.isPro,
+    isAgency: !!u.isAgency, agencyName: u.agencyName || '',
   };
 }
 function balance(u) {
@@ -144,7 +169,7 @@ function findOrCreateUser({ email, name, avatarUrl, googleSub }) {
       avatarUrl: avatarUrl || '', coverUrl: '',
       level: 1, vipLevel: 0, coin: 0, diamond: 0, gems: 0,
       following: [], inventory: [], dailyDay: 0, dailyDate: '',
-      banned: false, createdAt: now(),
+      banned: false, isAgency: false, agencyName: '', createdAt: now(),
     };
     db.users.push(u);
   } else {
@@ -193,6 +218,73 @@ function newRoom(host, name, hashtag) {
 }
 const roomById = (id) => db.rooms.find((r) => r.id === id);
 const userById = (id) => db.users.find((u) => u.id === id);
+// Admin kisi user ko ID / Fun ID / pura naam / email — kisi se bhi dhundh sake.
+function findUserRef(ref) {
+  const q = String(ref || '').trim();
+  if (!q) return null;
+  const low = q.toLowerCase();
+  return db.users.find((u) => u.id === q || u.funId === q ||
+    u.name === q || (u.email && u.email.toLowerCase() === low)) || null;
+}
+// Official Message / System Notice: sab ko ya ek user ko.
+// Padhna har user ka alag hisaab (readBy), ek ke padhne se dusre ka
+// unread nahi hatega.
+function pubNotice(n, meId) {
+  const readBy = Array.isArray(n.readBy) ? n.readBy : [];
+  return {
+    id: n.id, title: n.title || '', body: n.body || '',
+    imageUrl: n.imageUrl || '', kind: n.kind || '',
+    userId: n.userId || '', targetName: n.targetName || '',
+    createdAt: n.createdAt || '',
+    unread: meId ? !readBy.includes(meId) : !!n.unread,
+  };
+}
+function noticeForMe(n, meId) {
+  return !n.userId || n.userId === meId;
+}
+function makeNotice(body, kind) {
+  const title = String(body.title || '').trim().slice(0, 120);
+  const text = String(body.body || body.message || '').trim().slice(0, 2000);
+  if (!title || !text) return { error: 'Title aur message dono likho.' };
+  let target = null;
+  const ref = body.userId || body.funId || body.target || '';
+  if (ref && String(ref).trim().toLowerCase() !== 'all') {
+    target = findUserRef(ref);
+    if (!target) return { error: 'Wo user nahi mila. Fun ID / naam / email check karo.' };
+  }
+  const imageUrl = String(body.imageUrl || '').trim();
+  if (imageUrl && !imageUrl.startsWith('https://') &&
+      !imageUrl.startsWith('data:image/')) {
+    return { error: 'Photo ka link https:// se shuru hona chahiye.' };
+  }
+  return {
+    item: {
+      id: uid(), title, body: text, imageUrl: imageUrl.slice(0, 900000),
+      kind, userId: target ? target.id : '',
+      targetName: target ? target.name : 'Sab users',
+      readBy: [], createdAt: now(),
+    },
+  };
+}
+function bannerLive(b, at) {
+  if (b.active === false) return false;
+  const t = at || Date.now();
+  if (b.startsAt && Date.parse(b.startsAt) > t) return false;
+  if (b.endsAt && Date.parse(b.endsAt) < t) return false;
+  return true;
+}
+function pubBanner(b) {
+  return {
+    id: b.id, title: b.title || '', subtitle: b.subtitle || '',
+    buttonText: b.buttonText || '', imageUrl: b.imageUrl || '',
+    action: b.action || 'event', sort: b.sort || 0,
+    active: b.active !== false, startsAt: b.startsAt || '',
+    endsAt: b.endsAt || '', createdAt: b.createdAt || '',
+  };
+}
+function gameConfig(id) {
+  return (db.games || []).find((g) => g.id === id) || null;
+}
 function roleOf(room, userId) {
   if (room.hostId === userId) return 'owner';
   const seat = room.seats.find((s) => s.userId === userId);
@@ -919,25 +1011,73 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { ok: true });
       }
     }
-    // Message section: abhi koi notice/announcement/invite banta nahi,
-    // isliye asli khali list (demo item kabhi nahi).
+    // Message section: Official Message (announcements) aur System
+    // Notice (notifications) Admin panel se bhejta hai — sab ko ya
+    // ek user ko. Admin ne kuch na bheja ho to asli khali list.
     if (pathName === '/api/notifications' && method === 'GET') {
       if (!needAuth()) return;
-      return send(res, 200, { items: db.notices ? db.notices.filter((n) => !n.userId || n.userId === me.id) : [] });
+      return send(res, 200, {
+        items: (db.notices || []).filter((n) => noticeForMe(n, me.id))
+          .slice().reverse().map((n) => pubNotice(n, me.id)),
+      });
     }
     if (pathName === '/api/notifications/read-all' && method === 'POST') {
       if (!needAuth()) return;
-      if (db.notices) {
-        for (const n of db.notices) {
-          if (!n.userId || n.userId === me.id) n.unread = false;
+      for (const n of [...(db.notices || []), ...(db.announcements || [])]) {
+        if (noticeForMe(n, me.id)) {
+          n.readBy = Array.isArray(n.readBy) ? n.readBy : [];
+          if (!n.readBy.includes(me.id)) n.readBy.push(me.id);
         }
-        saveDb();
       }
+      saveDb();
       return send(res, 200, { ok: true });
     }
     if (pathName === '/api/announcements' && method === 'GET') {
       if (!needAuth()) return;
-      return send(res, 200, { items: db.announcements || [] });
+      return send(res, 200, {
+        items: (db.announcements || [])
+          .filter((n) => noticeForMe(n, me.id))
+          .slice().reverse().map((n) => pubNotice(n, me.id)),
+      });
+    }
+    // Home banner: Admin panel se roz badla ja sakta hai. Login ke
+    // bina bhi dikhe, isliye ye khula hai — sirf chalu (active) aur
+    // date ke andar wale banner hi jayenge.
+    if (pathName === '/api/banners' && method === 'GET') {
+      return send(res, 200, {
+        items: (db.banners || []).filter((b) => bannerLive(b))
+          .sort((a, b) => (a.sort || 0) - (b.sort || 0))
+          .map(pubBanner),
+      });
+    }
+    // Agency Coin Transfer: sirf agency ID hi dusre user ko apne
+    // wallet se Coin de sakti hai. Record server par rehta hai.
+    if (pathName === '/api/agency/transfer' && method === 'POST') {
+      if (!needAuth()) return;
+      if (!me.isAgency) {
+        return err(res, 403, 'Coin Transfer is only for agency IDs.');
+      }
+      const target = findUserRef(body.userId || body.funId || body.to);
+      const amount = parseInt(body.amount, 10) || 0;
+      if (!target) return err(res, 404, 'Receiver not found. Check the Fun ID.');
+      if (target.id === me.id) return err(res, 400, 'You cannot transfer coins to yourself.');
+      if (amount <= 0) return err(res, 400, 'Enter a correct coin amount.');
+      if ((me.coin || 0) < amount) {
+        return err(res, 400, 'Not enough coins in your agency wallet. Nothing was sent.');
+      }
+      me.coin -= amount;
+      target.coin = (target.coin || 0) + amount;
+      const rec = {
+        id: uid(), fromId: me.id, fromFunId: me.funId, fromName: me.name,
+        toId: target.id, toFunId: target.funId, toName: target.name,
+        amount, createdAt: now(),
+      };
+      db.agencyTransfers.push(rec);
+      saveDb();
+      return send(res, 200, {
+        ok: true, amount, toName: target.name, toFunId: target.funId,
+        balance: balance(me),
+      });
     }
     if (pathName === '/api/room-invites' && method === 'GET') {
       if (!needAuth()) return;
@@ -1101,9 +1241,17 @@ const server = http.createServer(async (req, res) => {
       saveDb();
       return send(res, 200, room.music);
     }
+    if (pathName === '/api/games' && method === 'GET') {
+      if (!needAuth()) return;
+      return send(res, 200, { items: db.games || [] });
+    }
     const gameMatch = pathName.match(/^\/api\/games\/([^/]+)\/(current|bets)$/);
     if (gameMatch) {
       if (!needAuth()) return;
+      const cfg = gameConfig(gameMatch[1]);
+      if (cfg && cfg.enabled === false) {
+        return err(res, 403, 'This game is closed right now. No coins were deducted.');
+      }
       const items = {
         greedy_lion: ['Lion', 'Tiger', 'Elephant', 'Monkey', 'Panda', 'Rabbit', 'Fox', 'Bear'],
         garden_greedy: ['Apple', 'Mango', 'Banana', 'Grapes', 'Orange', 'Papaya', 'Guava', 'Melon'],
@@ -1114,11 +1262,13 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, {
           roundId: `${gameMatch[1]}-${slot}`,
           endsAt: new Date((slot + 1) * 60000).toISOString(),
-          minBet: 100, maxBet: 1000000,
+          minBet: (cfg && cfg.minBet) || 100,
+          maxBet: (cfg && cfg.maxBet) || 1000000,
           rules: {
-            maxSelections: 6,
+            maxSelections: (cfg && cfg.maxSelections) || 6,
             items: items.map((name, i) => ({
-              id: String(i), name, multiplier: 8,
+              id: String(i), name,
+              multiplier: (cfg && cfg.multiplier) || 8,
             })),
           },
           lastResult: { outcome: String(slot % items.length) },
@@ -1128,7 +1278,17 @@ const server = http.createServer(async (req, res) => {
         const selections = Array.isArray(body.selections) ? body.selections : [];
         const total = selections.reduce(
           (s, x) => s + Math.max(0, parseInt(x.amount, 10) || 0), 0);
-        if (total < 100) return err(res, 400, 'Minimum bet is 100 coins.');
+        const minBet = (cfg && cfg.minBet) || 100;
+        const maxBet = (cfg && cfg.maxBet) || 1000000;
+        if (selections.length > ((cfg && cfg.maxSelections) || 6)) {
+          return err(res, 400, 'Too many selections for this game.');
+        }
+        if (total < minBet) {
+          return err(res, 400, `Minimum bet is ${minBet} coins.`);
+        }
+        if (total > maxBet) {
+          return err(res, 400, `Maximum bet is ${maxBet} coins. No coins were deducted.`);
+        }
         if ((me.coin || 0) < total) return err(res, 400, 'Not enough coins.');
         me.coin -= total;
         const slot = Math.floor(Date.now() / 60000);
@@ -1136,7 +1296,8 @@ const server = http.createServer(async (req, res) => {
         let payout = 0;
         for (const sel of selections) {
           if (String(sel.outcome) === outcome) {
-            payout += (parseInt(sel.amount, 10) || 0) * 8;
+            payout += (parseInt(sel.amount, 10) || 0) *
+              ((cfg && cfg.multiplier) || 8);
           }
         }
         me.coin += payout;
@@ -1163,12 +1324,17 @@ const server = http.createServer(async (req, res) => {
           users: db.users.length, rooms: db.rooms.length,
           gifts: db.giftLog.length,
           coinsGifted: db.giftLog.reduce((s, g) => s + g.coinValue, 0),
+          agencies: db.users.filter((u) => u.isAgency).length,
+          banners: (db.banners || []).filter((b) => bannerLive(b)).length,
+          officialMessages: (db.announcements || []).length,
+          notices: (db.notices || []).length,
         });
       }
       if (pathName === '/api/admin/users' && method === 'GET') {
         return send(res, 200, db.users.map((u) => ({
           ...pubUser(u), email: u.email, balance: balance(u),
-          banned: !!u.banned, createdAt: u.createdAt,
+          banned: !!u.banned, isAgency: !!u.isAgency,
+          agencyName: u.agencyName || '', createdAt: u.createdAt,
         })));
       }
       const adminUser = pathName.match(/^\/api\/admin\/users\/([^/]+)\/(ban|unban)$/);
@@ -1240,6 +1406,184 @@ const server = http.createServer(async (req, res) => {
         if (report) report.resolved = true;
         saveDb();
         return send(res, 200, { ok: true });
+      }
+      // ---- Official Message / System Notice bhejna ----
+      const adminMsg = pathName.match(
+        /^\/api\/admin\/(official-messages|notices)(\/(.+))?$/);
+      if (adminMsg) {
+        const list = adminMsg[1] === 'official-messages'
+          ? db.announcements : db.notices;
+        const kind = adminMsg[1] === 'official-messages'
+          ? 'official' : 'system';
+        if (!adminMsg[3] && method === 'GET') {
+          return send(res, 200, list.slice().reverse()
+            .map((n) => pubNotice(n, null)));
+        }
+        if (!adminMsg[3] && method === 'POST') {
+          const made = makeNotice(body, kind);
+          if (made.error) return err(res, 400, made.error);
+          list.push(made.item);
+          saveDb();
+          return send(res, 201, pubNotice(made.item, null));
+        }
+        if (adminMsg[3] && (method === 'DELETE' || method === 'POST')) {
+          const id = decodeURIComponent(adminMsg[3]);
+          const i = list.findIndex((n) => n.id === id);
+          if (i < 0) return err(res, 404, 'Message not found.');
+          list.splice(i, 1);
+          saveDb();
+          return send(res, 200, { ok: true });
+        }
+      }
+      // ---- Home banner (roz wala) ----
+      const adminBanner = pathName.match(/^\/api\/admin\/banners(\/(.+))?$/);
+      if (adminBanner) {
+        if (!adminBanner[2] && method === 'GET') {
+          return send(res, 200, (db.banners || [])
+            .slice().sort((a, b) => (a.sort || 0) - (b.sort || 0))
+            .map(pubBanner));
+        }
+        if (!adminBanner[2] && method === 'POST') {
+          const title = String(body.title || '').trim().slice(0, 80);
+          if (!title) return err(res, 400, 'Banner ka title likho.');
+          const imageUrl = String(body.imageUrl || '').trim();
+          if (imageUrl && !imageUrl.startsWith('https://') &&
+              !imageUrl.startsWith('data:image/')) {
+            return err(res, 400, 'Photo ka link https:// se shuru hona chahiye.');
+          }
+          const banner = {
+            id: uid(), title,
+            subtitle: String(body.subtitle || '').trim().slice(0, 120),
+            buttonText: String(body.buttonText || '').trim().slice(0, 30),
+            imageUrl: imageUrl.slice(0, 900000),
+            action: ['event', 'ludo', 'none'].includes(body.action)
+              ? body.action : 'event',
+            sort: parseInt(body.sort, 10) || 0,
+            active: body.active !== false,
+            startsAt: String(body.startsAt || ''),
+            endsAt: String(body.endsAt || ''),
+            createdAt: now(),
+          };
+          db.banners.push(banner);
+          saveDb();
+          return send(res, 201, pubBanner(banner));
+        }
+        if (adminBanner[2] && (method === 'PATCH' || method === 'POST')) {
+          const banner = (db.banners || [])
+            .find((b) => b.id === decodeURIComponent(adminBanner[2]));
+          if (!banner) return err(res, 404, 'Banner not found.');
+          if (typeof body.active === 'boolean') banner.active = body.active;
+          if (typeof body.sort === 'number') banner.sort = body.sort;
+          if (typeof body.title === 'string' && body.title.trim()) {
+            banner.title = body.title.trim().slice(0, 80);
+          }
+          if (typeof body.subtitle === 'string') {
+            banner.subtitle = body.subtitle.trim().slice(0, 120);
+          }
+          if (typeof body.buttonText === 'string') {
+            banner.buttonText = body.buttonText.trim().slice(0, 30);
+          }
+          saveDb();
+          return send(res, 200, pubBanner(banner));
+        }
+        if (adminBanner[2] && method === 'DELETE') {
+          const i = (db.banners || [])
+            .findIndex((b) => b.id === decodeURIComponent(adminBanner[2]));
+          if (i < 0) return err(res, 404, 'Banner not found.');
+          db.banners.splice(i, 1);
+          saveDb();
+          return send(res, 200, { ok: true });
+        }
+      }
+      // ---- Game control ----
+      if (pathName === '/api/admin/games' && method === 'GET') {
+        return send(res, 200, db.games || []);
+      }
+      const adminGame = pathName.match(/^\/api\/admin\/games\/(.+)$/);
+      if (adminGame && (method === 'PATCH' || method === 'POST')) {
+        const game = gameConfig(decodeURIComponent(adminGame[1]));
+        if (!game) return err(res, 404, 'Game not found.');
+        if (typeof body.enabled === 'boolean') game.enabled = body.enabled;
+        const numField = (key, min, max) => {
+          const v = parseInt(body[key], 10);
+          if (Number.isFinite(v)) {
+            game[key] = Math.max(min, Math.min(max, v));
+          }
+        };
+        numField('minBet', 1, 100000000);
+        numField('maxBet', 1, 1000000000);
+        numField('multiplier', 1, 1000);
+        numField('maxSelections', 1, 8);
+        if (game.maxBet < game.minBet) game.maxBet = game.minBet;
+        saveDb();
+        return send(res, 200, game);
+      }
+      // ---- Agency banana / hatana ----
+      if (pathName === '/api/admin/agencies' && method === 'GET') {
+        return send(res, 200, {
+          agencies: db.users.filter((u) => u.isAgency).map((u) => ({
+            ...pubUser(u), email: u.email, balance: balance(u),
+          })),
+          transfers: (db.agencyTransfers || []).slice(-100).reverse(),
+        });
+      }
+      const adminAgency = pathName.match(
+        /^\/api\/admin\/users\/([^/]+)\/(make-agency|remove-agency)$/);
+      if (adminAgency && method === 'POST') {
+        const target = findUserRef(decodeURIComponent(adminAgency[1])) ||
+          findUserRef(body.userId || body.funId || body.email);
+        if (!target) return err(res, 404, 'User not found.');
+        target.isAgency = adminAgency[2] === 'make-agency';
+        if (target.isAgency) {
+          target.agencyName = String(body.agencyName || target.name)
+            .trim().slice(0, 60);
+          target.agencySince = now();
+        } else {
+          target.agencyName = '';
+        }
+        saveDb();
+        return send(res, 200, {
+          ok: true, user: { ...pubUser(target), email: target.email },
+        });
+      }
+      // ---- Gmail lock hatana ----
+      // User ko Gmail issue ho to purane account se Gmail/Google
+      // jod hata do: wahi Gmail se fir naya account ban sakega.
+      // Purana account (coin/room) waisa hi rehta hai, bas us Gmail
+      // se login nahi hoga. OTP lock bhi saaf, purane session band.
+      if (pathName === '/api/admin/gmail-unlock' && method === 'POST') {
+        const ref = body.userId || body.funId || body.email || body.target;
+        const target = findUserRef(ref);
+        const email = String(
+          (target && target.email) || body.email || ref || '')
+          .trim().toLowerCase();
+        if (!target && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+          return err(res, 404,
+            'User nahi mila. Fun ID, pura naam ya Gmail likho.');
+        }
+        if (email && db.otps) delete db.otps[email];
+        let oldFunId = '';
+        if (target) {
+          oldFunId = target.funId;
+          target.email = '';
+          target.googleSub = '';
+          target.gmailUnlockedAt = now();
+          for (const k of Object.keys(db.refresh || {})) {
+            if (db.refresh[k] === target.id) delete db.refresh[k];
+          }
+        }
+        db.gmailUnlocks.push({
+          id: uid(), email, oldUserId: target ? target.id : '',
+          oldFunId, createdAt: now(),
+        });
+        saveDb();
+        return send(res, 200, {
+          ok: true, email, oldFunId,
+          message: 'Gmail lock hat gaya. Ab is Gmail se naya account ban sakta hai.',
+        });
+      }
+      if (pathName === '/api/admin/gmail-unlocks' && method === 'GET') {
+        return send(res, 200, (db.gmailUnlocks || []).slice().reverse());
       }
       return err(res, 404, 'Not found.');
     }

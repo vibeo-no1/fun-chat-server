@@ -169,6 +169,68 @@ function check(name, ok) {
     r = await call('GET', '/api/leaderboard/top_cp?period=daily');
     check('top cp abhi khali nakli nahi',
       Array.isArray(r.json.rankings) && r.json.rankings.length === 0);
+    // ---- Naye Admin control ----
+    const AK = { 'X-Admin-Key': 'test-admin' };
+    r = await call('POST', '/api/admin/official-messages',
+      { title: 'Event', body: 'Aaj event hai', target: 'all' }, AK);
+    check('admin official message bheja', r.status === 201);
+    r = await call('GET', '/api/announcements');
+    check('app me official message aaya unread',
+      r.json.items.length === 1 && r.json.items[0].unread === true);
+    r = await call('POST', '/api/admin/notices',
+      { title: 'Notice', body: 'Sirf tumhare liye', target: 'FC1001' }, AK);
+    check('admin notice ek user ko bheja', r.status === 201);
+    r = await call('GET', '/api/notifications');
+    check('app me system notice aaya', r.json.items.length === 1);
+    await call('POST', '/api/notifications/read-all', {});
+    r = await call('GET', '/api/announcements');
+    check('padhne ke baad unread hata', r.json.items[0].unread === false);
+    r = await call('POST', '/api/admin/banners',
+      { title: 'Aaj ka Banner', subtitle: 'Roz wala', buttonText: 'Join',
+        action: 'event', sort: 1 }, AK);
+    check('admin home banner banaya', r.status === 201);
+    const bannerId = r.json.id;
+    r = await call('GET', '/api/banners');
+    check('home banner app ko mila', r.json.items.length === 1 &&
+      r.json.items[0].title === 'Aaj ka Banner');
+    await call('PATCH', `/api/admin/banners/${bannerId}`,
+      { active: false }, AK);
+    r = await call('GET', '/api/banners');
+    check('banner OFF karne par home se hata', r.json.items.length === 0);
+    r = await call('PATCH', '/api/admin/games/greedy_lion',
+      { enabled: false, minBet: 200, multiplier: 5 }, AK);
+    check('admin game band + setting', r.json.enabled === false &&
+      r.json.minBet === 200 && r.json.multiplier === 5);
+    r = await call('GET', '/api/games/greedy_lion/current');
+    check('band game app me nahi khulta coin nahi katega', r.status === 403);
+    await call('PATCH', '/api/admin/games/greedy_lion',
+      { enabled: true }, AK);
+    r = await call('GET', '/api/games/greedy_lion/current');
+    check('game ON + naya minBet multiplier',
+      r.json.minBet === 200 && r.json.rules.items[0].multiplier === 5);
+    r = await call('POST', '/api/agency/transfer',
+      { userId: 'FC1002', amount: 100 });
+    check('agency na ho to transfer band', r.status === 403);
+    r = await call('POST', `/api/admin/users/${user.id}/make-agency`,
+      { agencyName: 'Test Agency' }, AK);
+    check('admin ne agency banaya', r.json.user.isAgency === true);
+    r = await call('GET', '/api/me');
+    check('app me agency dikha', r.json.user.isAgency === true);
+    const coinBefore = r.json.balance.coin;
+    r = await call('POST', '/api/agency/transfer',
+      { userId: 'FC1002', amount: 1000 });
+    check('agency coin transfer hua kata',
+      r.json.ok === true && r.json.balance.coin === coinBefore - 1000);
+    r = await call('GET', '/api/admin/agencies', null, AK);
+    check('admin agency list + transfer record',
+      r.json.agencies.length === 1 && r.json.transfers.length === 1);
+    r = await call('POST', '/api/admin/gmail-unlock',
+      { email: 'test@gmail.com' }, AK);
+    check('gmail lock hata', r.json.ok === true &&
+      r.json.oldFunId === 'FC1001');
+    r = await call('GET', '/api/admin/users', null, AK);
+    check('purane account se gmail hata',
+      r.json.find((u) => u.funId === 'FC1001').email === '');
     r = await call('GET', '/api/admin/dashboard', null, { 'X-Admin-Key': 'galat' });
     check('galat admin key band', r.status === 401);
   } finally {
