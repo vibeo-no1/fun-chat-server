@@ -72,6 +72,7 @@ function check(name, ok) {
     r = await call('POST', '/api/rooms', { name: 'Test Room', hashtag: 'Fun', seatCount: 12 });
     const roomId = r.json.room.id;
     check('room bana 12 seat', !!roomId && r.json.room.seatCount === 12);
+    check('chatroom DP = profile DP', r.json.room.avatarUrl.startsWith('data:image/'));
     r = await call('POST', `/api/rooms/${roomId}/join`, {});
     check('join owner', r.json.role === 'owner');
     r = await call('GET', `/api/rooms/${roomId}/seats`);

@@ -8,6 +8,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 
 const PORT = process.env.PORT || 8080;
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'data.json');
@@ -162,7 +163,7 @@ function pubRoom(r) {
     id: r.id, publicCode: r.publicCode, name: r.name,
     onlineCount: Object.keys(r.members || {}).length,
     hostId: r.hostId, hostName: host ? host.name : '',
-    avatarUrl: r.avatarUrl || '', language: r.language || '',
+    avatarUrl: (host && host.avatarUrl) || r.avatarUrl || '', language: r.language || '',
     hashtag: r.hashtag || '', isLive: true, seatCount: 12,
     wallpaperUrl: r.wallpaperUrl || '', announcement: r.announcement || '',
     isLocked: !!r.locked, passwordSet: !!r.passwordHash,
@@ -309,13 +310,22 @@ function battleForRoom(room) {
 }
 
 function send(res, status, data) {
+  // Speed: bada jawab (DP photo data) gzip me jata hai, 1 click par
+  // fatak khulta hai. Chhota jawab bina gzip ke hi tez hai.
   const body = JSON.stringify(data);
-  res.writeHead(status, {
+  const headers = {
     'Content-Type': 'application/json',
     'Access-Control-Allow-Origin': CORS_ORIGIN,
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, Idempotency-Key, X-Admin-Key',
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-  });
+  };
+  const accept = (res.req && res.req.headers['accept-encoding']) || '';
+  if (body.length > 1024 && /gzip/.test(accept)) {
+    headers['Content-Encoding'] = 'gzip';
+    res.writeHead(status, headers);
+    return res.end(zlib.gzipSync(body));
+  }
+  res.writeHead(status, headers);
   res.end(body);
 }
 const err = (res, status, message) => send(res, status, { message });
@@ -482,6 +492,8 @@ const server = http.createServer(async (req, res) => {
         (v.startsWith('data:image/') || v.startsWith('https://'));
       if (body.avatarUrl !== undefined && img(body.avatarUrl, 900000)) {
         me.avatarUrl = body.avatarUrl;
+        // Profile DP hi chatroom DP hai: apne sab broad me wahi DP.
+        for (const r of db.rooms) if (r.hostId === me.id) r.avatarUrl = me.avatarUrl;
       }
       if (body.coverUrl !== undefined && img(body.coverUrl, 1600000)) {
         me.coverUrl = body.coverUrl;
@@ -1025,7 +1037,7 @@ const server = http.createServer(async (req, res) => {
               rank: i + 1, roomId: x.room.id,
               userId: x.room.hostId, funId: host ? host.funId : '',
               name: x.room.name,
-              avatarUrl: x.room.avatarUrl || (host ? host.avatarUrl || '' : ''),
+              avatarUrl: (host ? host.avatarUrl || '' : '') || x.room.avatarUrl || '',
               level: host ? host.level || 1 : 1,
               subtitle: host ? host.name : '',
               score: x.score,
