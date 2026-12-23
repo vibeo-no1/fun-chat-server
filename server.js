@@ -11,13 +11,90 @@ const crypto = require('crypto');
 const zlib = require('zlib');
 
 const PORT = process.env.PORT || 8080;
-const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'data.json');
+// Render free par app folder har redeploy par reset hota hai — isiliye
+// ID details ud jate the. Persistent disk laga ho (/var/data) to data
+// wahi rakho; DB_PATH env se apni jagah bhi de sakte ho.
+const DB_PATH = process.env.DB_PATH ||
+  (fs.existsSync('/var/data') ? '/var/data/fun-chat-data.json'
+    : path.join(__dirname, 'data.json'));
 const JWT_SECRET = process.env.JWT_SECRET || '';
 const ADMIN_KEY = process.env.ADMIN_KEY || '';
 const GOOGLE_WEB_CLIENT_ID = process.env.GOOGLE_WEB_CLIENT_ID || '';
 const BREVO_API_KEY = process.env.BREVO_API_KEY || '';
 const EMAIL_FROM = process.env.EMAIL_FROM || '';
 const ASSET_BASE_URL = (process.env.ASSET_BASE_URL || '').replace(/\/$/, '');
+// Voice (LiveKit): teeno env server par hi rehte hain, app me kabhi
+// nahi. User khud Render Environment me dalega, chat/photo me nahi.
+// Free Build plan: 5,000 participant-minute/month, 100 ek sath
+// connection — limit khatm to awaaz band, bill nahi aata.
+const LIVEKIT_URL = (process.env.LIVEKIT_URL || '').replace(/\/$/, '');
+const LIVEKIT_API_KEY = process.env.LIVEKIT_API_KEY || '';
+const LIVEKIT_API_SECRET = process.env.LIVEKIT_API_SECRET || '';
+const livekitConfigured = () =>
+  !!(LIVEKIT_URL && LIVEKIT_API_KEY && LIVEKIT_API_SECRET);
+// Vibeo wale hi LiveKit project se takrao na ho, isliye alag naam.
+const livekitRoomName = (roomId) => `funchat-${roomId}`;
+function livekitJwt(claims) {
+  const head = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
+    .toString('base64url');
+  const body = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  const sig = crypto.createHmac('sha256', LIVEKIT_API_SECRET)
+    .update(`${head}.${body}`).digest('base64url');
+  return `${head}.${body}.${sig}`;
+}
+// Seat par baitha + mic on = bol sakta hai (sirf microphone).
+// Bina seat / mic band = sirf sun sakta hai.
+function mintVoiceToken(room, user) {
+  const seat = room.seats.find((s) => s.userId === user.id);
+  const canPublish = !!(seat && !seat.isMuted);
+  const now = Math.floor(Date.now() / 1000);
+  const token = livekitJwt({
+    iss: LIVEKIT_API_KEY, sub: String(user.id), name: user.name || undefined,
+    nbf: now, exp: now + 2 * 3600,
+    video: {
+      room: livekitRoomName(room.id), roomJoin: true,
+      canPublish, canSubscribe: true, canPublishData: false,
+      canPublishSources: canPublish ? ['microphone'] : [],
+    },
+  });
+  return { token, url: LIVEKIT_URL, canPublish };
+}
+// Kick/ban/mute par LiveKit se turant band: app band ho ya badla hua
+// ho, tab bhi awaaz rukegi. Fail ho to room ka kaam nahi rukta —
+// app apni seat poll (1 second) se bhi mic band kar deta hai.
+function livekitAdmin(method, payload) {
+  if (!livekitConfigured()) return;
+  const now = Math.floor(Date.now() / 1000);
+  const adminToken = livekitJwt({
+    iss: LIVEKIT_API_KEY, sub: 'fun-chat-server',
+    nbf: now, exp: now + 600,
+    video: { roomAdmin: true, room: payload.room },
+  });
+  const httpUrl = LIVEKIT_URL.replace(/^wss:/, 'https:')
+    .replace(/^ws:/, 'http:');
+  fetch(`${httpUrl}/twirp/livekit.RoomService/${method}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify(payload),
+  }).catch(() => {});
+}
+function voiceRemove(room, userId) {
+  if (!userId) return;
+  livekitAdmin('RemoveParticipant',
+    { room: livekitRoomName(room.id), identity: String(userId) });
+}
+function voiceMute(room, userId) {
+  if (!userId) return;
+  livekitAdmin('UpdateParticipant', {
+    room: livekitRoomName(room.id), identity: String(userId),
+    permission: {
+      canSubscribe: true, canPublish: false, canPublishData: false,
+    },
+  });
+}
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
 
 if (!JWT_SECRET) {
@@ -62,15 +139,52 @@ function seedContent() {
   return items;
 }
 
+const GAME_ITEMS = {
+  greedy_cafe: ['Coffee', 'Tea', 'Cake', 'Cookie', 'Juice', 'Shake', 'Pizza', 'Burger'],
+  greedy_lion: ['Lion', 'Tiger', 'Elephant', 'Monkey', 'Panda', 'Rabbit', 'Fox', 'Bear'],
+  garden_greedy: ['Apple', 'Mango', 'Banana', 'Grapes', 'Orange', 'Papaya', 'Guava', 'Melon'],
+  speed_prediction: ['Car', 'Bike', 'Bus', 'Truck', 'Train', 'Boat', 'Plane', 'Cycle'],
+};
+function defaultGame(id, name, items) {
+  return {
+    id, name: name || id, enabled: true,
+    minBet: 100, maxBet: 1000000, multiplier: 8, maxSelections: 6,
+    items: Array.isArray(items) && items.length ? items.slice(0, 12)
+      : (GAME_ITEMS[id] || ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight']),
+    autoRegistered: true, createdAt: new Date().toISOString(),
+  };
+}
 function seedGames() {
   return [
-    { id: 'greedy_lion', name: 'Greedy Lion', enabled: true,
-      minBet: 100, maxBet: 1000000, multiplier: 8, maxSelections: 6 },
-    { id: 'garden_greedy', name: 'Greedy Fruits', enabled: true,
-      minBet: 100, maxBet: 1000000, multiplier: 8, maxSelections: 6 },
-    { id: 'speed_prediction', name: 'Greedy Animals', enabled: true,
-      minBet: 100, maxBet: 1000000, multiplier: 8, maxSelections: 6 },
+    defaultGame('greedy_cafe', 'Greedy Cafe'),
+    defaultGame('greedy_lion', 'Greedy Lion'),
+    defaultGame('garden_greedy', 'Greedy Fruits'),
+    defaultGame('speed_prediction', 'Greedy Animals'),
   ];
+}
+// Naya game app me aate hi uska Admin control apne aap ban jata hai:
+// app apni game list (manifest) bhejta hai, jo game server par nahi
+// hai wo default setting ke sath jud jata hai. Admin ki badli hui
+// setting (ON/OFF, coin, multiplier) kabhi overwrite nahi hoti.
+function ensureGame(id, name, items) {
+  const gid = String(id || '').trim().toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '').slice(0, 60);
+  if (!gid) return null;
+  if (!Array.isArray(db.games)) db.games = [];
+  let g = db.games.find((x) => x.id === gid);
+  if (!g) {
+    g = defaultGame(gid, String(name || '').trim().slice(0, 60), items);
+    db.games.push(g);
+  } else {
+    if (name && String(name).trim()) g.name = String(name).trim().slice(0, 60);
+    if (Array.isArray(items) && items.length) {
+      g.items = items.map((x) => String(x).slice(0, 30)).slice(0, 12);
+    }
+    if (!Array.isArray(g.items) || !g.items.length) {
+      g.items = GAME_ITEMS[gid] || defaultGame(gid).items;
+    }
+  }
+  return g;
 }
 
 let db;
@@ -78,6 +192,11 @@ function loadDb() {
   try {
     db = JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
   } catch (_) {
+    try {
+      // Asli file kharab ho to pichli sahi copy (backup) se uthao —
+      // ID details ek kharab write se na udein.
+      db = JSON.parse(fs.readFileSync(`${DB_PATH}.bak`, 'utf8'));
+    } catch (_) {
     db = {
       users: [], rooms: [], gifts: GIFTS, content: seedContent(),
       giftLog: [], direct: [], reports: [], otps: {}, refresh: {},
@@ -86,6 +205,7 @@ function loadDb() {
       idempotency: {}, seq: 1000,
     };
     saveDb();
+    }
   }
   if (!db.gifts || !db.gifts.length) db.gifts = GIFTS;
   if (!db.content) db.content = seedContent();
@@ -95,20 +215,28 @@ function loadDb() {
     if (!Array.isArray(db[k])) db[k] = [];
   }
   if (!Array.isArray(db.games) || !db.games.length) db.games = seedGames();
-  for (const g of seedGames()) {
-    if (!db.games.some((x) => x.id === g.id)) db.games.push(g);
-  }
+  for (const g of seedGames()) ensureGame(g.id, g.name, g.items);
   if (!db.otps) db.otps = {};
   if (!db.refresh) db.refresh = {};
 }
-let saveTimer = null;
+// Turant, pakka save: pehle debounce tha — server band/redeploy ho
+// jaye to aakhri badlav (DP, naam, coin) file me pahuncha hi nahi
+// tha. Ab har badlav usi pal disk par, backup copy ke sath.
 function saveDb() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
+  try {
+    fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
     const tmp = `${DB_PATH}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(db));
+    const fd = fs.openSync(tmp, 'w');
+    fs.writeSync(fd, JSON.stringify(db));
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    if (fs.existsSync(DB_PATH)) {
+      try { fs.copyFileSync(DB_PATH, `${DB_PATH}.bak`); } catch (_) {}
+    }
     fs.renameSync(tmp, DB_PATH);
-  }, 50);
+  } catch (e) {
+    console.error('Data save nahi hua:', e.message);
+  }
 }
 loadDb();
 
@@ -142,15 +270,18 @@ function issueTokens(user) {
   const refreshToken = crypto.randomBytes(32).toString('base64url');
   db.refresh[hash(refreshToken)] = user.id;
   saveDb();
-  return { accessToken: signJwt(user.id), refreshToken, user: pubUser(user) };
+  return { accessToken: signJwt(user.id), refreshToken, user: pubUser(user, true) };
 }
-function pubUser(u) {
+function pubUser(u, own) {
   return {
     id: u.id, funId: u.funId, name: u.name, handle: u.handle || '',
     bio: u.bio || '', avatarUrl: u.avatarUrl || '',
     coverUrl: u.coverUrl || '',
     level: u.level || 1, vipLevel: u.vipLevel || 0, isPro: !!u.isPro,
     isAgency: !!u.isAgency, agencyName: u.agencyName || '',
+    // Email sirf apni ID ko (dusro ki profile me nahi) — app isi se
+    // pehchanta hai ki backup details isi ID ke hain.
+    ...(own ? { email: u.email || '' } : {}),
   };
 }
 function balance(u) {
@@ -277,6 +408,7 @@ function pubBanner(b) {
   return {
     id: b.id, title: b.title || '', subtitle: b.subtitle || '',
     buttonText: b.buttonText || '', imageUrl: b.imageUrl || '',
+    imageOnly: b.imageOnly === true,
     action: b.action || 'event', sort: b.sort || 0,
     active: b.active !== false, startsAt: b.startsAt || '',
     endsAt: b.endsAt || '', createdAt: b.createdAt || '',
@@ -491,7 +623,7 @@ const server = http.createServer(async (req, res) => {
     if (pathName === '/' || pathName === '/health') {
       return send(res, 200, {
         ok: true, app: 'Fun Chat Server', version: '1.0.0',
-        database: 'ok', time: now(),
+        database: 'ok', time: now(), voice: livekitConfigured(),
       });
     }
 
@@ -563,7 +695,7 @@ const server = http.createServer(async (req, res) => {
     // ---------- Me / wallet ----------
     if (pathName === '/api/me' && method === 'GET') {
       if (!needAuth()) return;
-      return send(res, 200, { user: pubUser(me), balance: balance(me) });
+      return send(res, 200, { user: pubUser(me, true), balance: balance(me) });
     }
     if (pathName === '/api/me/wallet' && method === 'GET') {
       if (!needAuth()) return;
@@ -591,7 +723,7 @@ const server = http.createServer(async (req, res) => {
         me.coverUrl = body.coverUrl;
       }
       saveDb();
-      return send(res, 200, { user: pubUser(me) });
+      return send(res, 200, { user: pubUser(me, true) });
     }
     if (pathName === '/api/me/daily-login' && method === 'POST') {
       if (!needAuth()) return;
@@ -799,15 +931,19 @@ const server = http.createServer(async (req, res) => {
           if (!canManage(room, me.id) && seat.userId !== me.id) {
             return err(res, 403, 'Only the Host or Co-Host can do this.');
           }
+          voiceMute(room, seat.userId);
           seat.userId = null;
         } else if (action === 'assign') {
           if (!canManage(room, me.id)) return err(res, 403, 'Only the Host or Co-Host can do this.');
+          if (seat.userId && seat.userId !== body.userId) {
+            voiceMute(room, seat.userId);
+          }
           for (const s of room.seats) if (s.userId === body.userId) s.userId = null;
           seat.userId = body.userId;
         } else if (action === 'lock') {
           if (!canManage(room, me.id)) return err(res, 403, 'Only the Host or Co-Host can do this.');
           seat.isLocked = !!body.locked;
-          if (seat.isLocked) seat.userId = null;
+          if (seat.isLocked) { voiceMute(room, seat.userId); seat.userId = null; }
         } else {
           if (seat.isLocked) return err(res, 403, 'This seat is locked.');
           if (seat.userId && seat.userId !== me.id) {
@@ -847,6 +983,9 @@ const server = http.createServer(async (req, res) => {
         }
         const seat = room.seats.find((s) => s.userId === targetId);
         if (seat) seat.isMuted = !!body.muted;
+        // Host mute kare to LiveKit par bhi bolna band. Unmute par
+        // app naya token lekar khud jud jata hai.
+        if (body.muted) voiceMute(room, targetId);
         saveDb();
         return send(res, 200, { ok: true });
       }
@@ -857,6 +996,8 @@ const server = http.createServer(async (req, res) => {
         if (sub === '/ban' && !room.bans.includes(body.userId)) {
           room.bans.push(body.userId);
         }
+        // Kick/ban = LiveKit room se turant bahar, awaaz usi pal band.
+        voiceRemove(room, body.userId);
         saveDb();
         return send(res, 200, { ok: true });
       }
@@ -874,11 +1015,18 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { room: pubRoom(room) });
       }
       if (sub === '/voice-token' && method === 'POST') {
-        const seat = room.seats.find((s) => s.userId === me.id);
-        return send(res, 200, {
-          canPublish: !!(seat && !seat.isMuted),
-          configured: false,
-        });
+        if ((room.bans || []).includes(me.id)) {
+          return err(res, 403, 'You are banned from this room.');
+        }
+        if (!livekitConfigured()) {
+          // Keys server par nahi hain: jhootha token nahi, saaf jawab.
+          const seat = room.seats.find((s) => s.userId === me.id);
+          return send(res, 200, {
+            canPublish: !!(seat && !seat.isMuted),
+            configured: false, token: '', url: '',
+          });
+        }
+        return send(res, 200, { configured: true, ...mintVoiceToken(room, me) });
       }
       if (sub === '/treasure' && method === 'GET') {
         return send(res, 200, {
@@ -1245,18 +1393,31 @@ const server = http.createServer(async (req, res) => {
       if (!needAuth()) return;
       return send(res, 200, { items: db.games || [] });
     }
+    // App apni saari game list bhejta hai — naya game aate hi uska
+    // Admin control yahi apne aap ban jata hai, alag se kuch nahi
+    // karna. Purani Admin setting waisi ki waisi rehti hai.
+    if (pathName === '/api/games/register' && method === 'POST') {
+      if (!needAuth()) return;
+      const list = Array.isArray(body.games) ? body.games.slice(0, 50) : [];
+      let added = 0;
+      for (const g of list) {
+        if (!g || !g.id) continue;
+        const before = (db.games || []).length;
+        ensureGame(g.id, g.name, g.items);
+        if ((db.games || []).length > before) added += 1;
+      }
+      saveDb();
+      return send(res, 200, { ok: true, added, items: db.games || [] });
+    }
     const gameMatch = pathName.match(/^\/api\/games\/([^/]+)\/(current|bets)$/);
     if (gameMatch) {
       if (!needAuth()) return;
-      const cfg = gameConfig(gameMatch[1]);
+      const cfg = ensureGame(gameMatch[1]) || gameConfig(gameMatch[1]);
       if (cfg && cfg.enabled === false) {
         return err(res, 403, 'This game is closed right now. No coins were deducted.');
       }
-      const items = {
-        greedy_lion: ['Lion', 'Tiger', 'Elephant', 'Monkey', 'Panda', 'Rabbit', 'Fox', 'Bear'],
-        garden_greedy: ['Apple', 'Mango', 'Banana', 'Grapes', 'Orange', 'Papaya', 'Guava', 'Melon'],
-        speed_prediction: ['Car', 'Bike', 'Bus', 'Truck', 'Train', 'Boat', 'Plane', 'Cycle'],
-      }[gameMatch[1]] || ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight'];
+      const items = (cfg && cfg.items) || GAME_ITEMS[gameMatch[1]] ||
+        ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight'];
       if (gameMatch[2] === 'current' && method === 'GET') {
         const slot = Math.floor(Date.now() / 60000);
         return send(res, 200, {
@@ -1342,6 +1503,9 @@ const server = http.createServer(async (req, res) => {
         const target = userById(adminUser[1]);
         if (!target) return err(res, 404, 'User not found.');
         target.banned = adminUser[2] === 'ban';
+        if (target.banned) {
+          for (const r of db.rooms) voiceRemove(r, target.id);
+        }
         saveDb();
         return send(res, 200, { ok: true });
       }
@@ -1445,17 +1609,25 @@ const server = http.createServer(async (req, res) => {
         }
         if (!adminBanner[2] && method === 'POST') {
           const title = String(body.title || '').trim().slice(0, 80);
-          if (!title) return err(res, 400, 'Banner ka title likho.');
           const imageUrl = String(body.imageUrl || '').trim();
+          // Direct upload wali photo (data:) ya https link — dono chalenge.
+          // Photo ho to title khali chalega, image hi pura banner hai.
+          if (!title && !imageUrl) {
+            return err(res, 400, 'Photo upload karo ya banner ka title likho.');
+          }
           if (imageUrl && !imageUrl.startsWith('https://') &&
-              !imageUrl.startsWith('data:image/')) {
-            return err(res, 400, 'Photo ka link https:// se shuru hona chahiye.');
+              !/^data:image\/(jpeg|png|webp);base64,/.test(imageUrl)) {
+            return err(res, 400, 'Photo upload karo ya https:// wala link dalo.');
+          }
+          if (imageUrl.length > 900000) {
+            return err(res, 400, 'Photo bahut badi hai. Admin panel se upload karo, wo apne aap halki ho jayegi.');
           }
           const banner = {
             id: uid(), title,
             subtitle: String(body.subtitle || '').trim().slice(0, 120),
             buttonText: String(body.buttonText || '').trim().slice(0, 30),
-            imageUrl: imageUrl.slice(0, 900000),
+            imageUrl,
+            imageOnly: body.imageOnly === true,
             action: ['event', 'ludo', 'none'].includes(body.action)
               ? body.action : 'event',
             sort: parseInt(body.sort, 10) || 0,
@@ -1483,6 +1655,20 @@ const server = http.createServer(async (req, res) => {
           if (typeof body.buttonText === 'string') {
             banner.buttonText = body.buttonText.trim().slice(0, 30);
           }
+          if (typeof body.imageOnly === 'boolean') {
+            banner.imageOnly = body.imageOnly;
+          }
+          if (typeof body.imageUrl === 'string') {
+            const img = body.imageUrl.trim();
+            if (img && !img.startsWith('https://') &&
+                !/^data:image\/(jpeg|png|webp);base64,/.test(img)) {
+              return err(res, 400, 'Photo upload karo ya https:// wala link dalo.');
+            }
+            if (img.length > 900000) {
+              return err(res, 400, 'Photo bahut badi hai.');
+            }
+            banner.imageUrl = img;
+          }
           saveDb();
           return send(res, 200, pubBanner(banner));
         }
@@ -1498,6 +1684,18 @@ const server = http.createServer(async (req, res) => {
       // ---- Game control ----
       if (pathName === '/api/admin/games' && method === 'GET') {
         return send(res, 200, db.games || []);
+      }
+      // Admin se bhi naya game control jod sakte ho (app me game
+      // aane par ye apne aap bhi ban jata hai — upar register dekho).
+      if (pathName === '/api/admin/games' && method === 'POST') {
+        const name = String(body.name || '').trim().slice(0, 60);
+        if (!name) return err(res, 400, 'Game ka naam likho.');
+        const id = String(body.id || name).trim().toLowerCase()
+          .replace(/\s+/g, '_');
+        const game = ensureGame(id, name, body.items);
+        if (!game) return err(res, 400, 'Game ka naam sahi likho.');
+        saveDb();
+        return send(res, 200, game);
       }
       const adminGame = pathName.match(/^\/api\/admin\/games\/(.+)$/);
       if (adminGame && (method === 'PATCH' || method === 'POST')) {
