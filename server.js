@@ -1036,6 +1036,47 @@ function accountStatus(u) {
 }
 const deviceBanned = (deviceId) => !!(deviceId &&
   (db.deviceBans || {})[deviceId]);
+// Account recovery snapshot (2026-12-24 defect fix): server data
+// redeploy par ud jaye to same Gmail par nayi khali ID ban jati thi
+// — profile pic aur Coin gayab. Ab server har login/me par ek
+// SIGNED snapshot deta hai (ID, DP, naam, Coin/Gems/Diamond) jo
+// phone rakhta hai. Nayi khali ID par wahi snapshot wapas aane se
+// purani ID/DP/Coin laut aata hai. Sign server ke secret se hai —
+// app/user nakli snapshot bana kar Coin nahi badha sakta, aur
+// restore sirf bilkul khali nayi ID par ek baar hota hai.
+function accountSnapshot(user) {
+  const payload = {
+    v: 1, email: String(user.email || '').toLowerCase(),
+    sub: user.googleSub || '', funId: user.funId || '',
+    name: user.name || '', handle: user.handle || '',
+    bio: user.bio || '',
+    avatarUrl: String(user.avatarUrl || '').length <= 400000
+      ? (user.avatarUrl || '') : '',
+    coverUrl: String(user.coverUrl || '').length <= 400000
+      ? (user.coverUrl || '') : '',
+    gender: user.gender || '', birthday: user.birthday || '',
+    country: user.country || '', language: user.language || '',
+    level: user.level || 1, vipLevel: user.vipLevel || 0,
+    coin: user.coin || 0, diamond: user.diamond || 0,
+    gems: user.gems || 0, iat: Date.now(),
+  };
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', SECRET)
+    .update(`snapshot.${body}`).digest('base64url');
+  return `${body}.${sig}`;
+}
+function verifySnapshot(snap) {
+  const parts = String(snap || '').split('.');
+  if (parts.length !== 2) return null;
+  const want = crypto.createHmac('sha256', SECRET)
+    .update(`snapshot.${parts[0]}`).digest('base64url');
+  if (!safeEq(parts[1], want)) return null;
+  try {
+    const payload = JSON.parse(
+      Buffer.from(parts[0], 'base64url').toString('utf8'));
+    return payload && payload.v === 1 ? payload : null;
+  } catch (_) { return null; }
+}
 function issueTokens(user, deviceId, keepSid) {
   db.sessions = db.sessions || {};
   const sid = keepSid || uid();
@@ -1066,7 +1107,9 @@ function issueTokens(user, deviceId, keepSid) {
     exp: Date.now() + 30 * 24 * 3600 * 1000,
   };
   saveDb();
-  return { accessToken: signJwt(user.id, sid), refreshToken, user: pubUser(user, true) };
+  return { accessToken: signJwt(user.id, sid), refreshToken,
+    user: pubUser(user, true), balance: balance(user),
+    snapshot: accountSnapshot(user) };
 }
 // ---------- Profile & Privacy (user 2026-12-24) ----------
 // Badge tier server hi deta hai: mile hue gift ke kul coin par.
@@ -1165,9 +1208,13 @@ function balance(u) {
   return { coin: u.coin || 0, diamond: u.diamond || 0, gems: u.gems || 0 };
 }
 function findOrCreateUser({ email, name, avatarUrl, googleSub }) {
-  let u = db.users.find((x) =>
-    (googleSub && x.googleSub === googleSub) ||
-    (email && x.email === email));
+  // Same Gmail = wahi purani ID. Email hamesha chhote akshar me,
+  // milan bhi case-insensitive — bade/chhote akshar ke farak se
+  // nayi khali ID (DP/Coin gayab) nahi banni chahiye.
+  email = String(email || '').trim().toLowerCase();
+  let u = (googleSub && db.users.find((x) => x.googleSub === googleSub)) ||
+    (email && db.users.find((x) =>
+      String(x.email || '').trim().toLowerCase() === email)) || null;
   if (!u) {
     db.seq += 1;
     let funId = `FC${db.seq}${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
@@ -1193,6 +1240,7 @@ function findOrCreateUser({ email, name, avatarUrl, googleSub }) {
     if (googleSub && !u.googleSub) u.googleSub = googleSub;
     // Email sirf Official Team badlegi — login se email apne aap nahi badlega.
     if (email && !u.email) u.email = email;
+    else if (u.email) u.email = String(u.email).trim().toLowerCase();
   }
   saveDb();
   return u;
@@ -1846,7 +1894,79 @@ const server = http.createServer(async (req, res) => {
     // ---------- Me / wallet ----------
     if (pathName === '/api/me' && method === 'GET') {
       if (!needAuth()) return;
-      return send(res, 200, { user: pubUser(me, true), balance: balance(me) });
+      return send(res, 200, { user: pubUser(me, true),
+        balance: balance(me), snapshot: accountSnapshot(me) });
+    }
+    // Server data udne ke baad same Gmail ki khali nayi ID par
+    // purani ID/DP/Coin wapas (signed snapshot se, sirf ek baar,
+    // sirf bilkul khali account par — chalte account ka balance
+    // isse kabhi nahi badlega).
+    if (pathName === '/api/me/restore-snapshot' && method === 'POST') {
+      if (!needAuth()) return;
+      if (rateLimited(`restore:${me.id}`, 10, 3600000)) {
+        return err(res, 429, 'Too many restore tries. Please wait.');
+      }
+      const snap = verifySnapshot(body.snapshot);
+      if (!snap) {
+        securityAlert('snapshot_bad_sign', me.funId);
+        return err(res, 400, 'Recovery data could not be verified.');
+      }
+      const sameGmail = snap.email &&
+        snap.email === String(me.email || '').toLowerCase();
+      const sameSub = snap.sub && me.googleSub && snap.sub === me.googleSub;
+      if (!sameGmail && !sameSub) {
+        securityAlert('snapshot_wrong_account', me.funId);
+        return err(res, 403, 'Recovery data is for a different account.');
+      }
+      const hasTx = (db.walletTx || []).some((t) => t.userId === me.id);
+      const fresh = !hasTx && !(me.coin || 0) && !(me.gems || 0) &&
+        !(me.diamond || 0) && !me.restoredAt;
+      if (!fresh) {
+        return send(res, 200, { ok: true, restored: false,
+          user: pubUser(me, true), balance: balance(me),
+          snapshot: accountSnapshot(me) });
+      }
+      if (snap.funId && snap.funId !== me.funId &&
+          !db.users.some((x) => x.id !== me.id && x.funId === snap.funId)) {
+        me.funId = snap.funId;
+      }
+      if (snap.name) me.name = snap.name;
+      if (snap.handle && !db.users.some((x) => x.id !== me.id &&
+          String(x.handle || '').toLowerCase() ===
+            String(snap.handle).toLowerCase())) {
+        me.handle = snap.handle;
+      }
+      if (snap.bio) me.bio = snap.bio;
+      if (snap.avatarUrl) me.avatarUrl = snap.avatarUrl;
+      if (snap.coverUrl) me.coverUrl = snap.coverUrl;
+      if (snap.gender) me.gender = snap.gender;
+      if (snap.birthday) me.birthday = snap.birthday;
+      if (snap.country) me.country = snap.country;
+      if (snap.language) me.language = snap.language;
+      if (snap.level) me.level = snap.level;
+      if (snap.vipLevel) me.vipLevel = snap.vipLevel;
+      me.restoredAt = now();
+      if (snap.coin > 0) {
+        changeCoin(me, snap.coin, 'ACCOUNT_RESTORE',
+          'Server data recovery (same Gmail)', '', '', {});
+      }
+      if (snap.gems > 0) {
+        changeGems(me, snap.gems, 'ACCOUNT_RESTORE',
+          'Server data recovery (same Gmail)', '', {});
+      }
+      if (snap.diamond > 0) {
+        const prev = me.diamond || 0;
+        me.diamond = prev + snap.diamond;
+        recordTx(me, 'ACCOUNT_RESTORE', snap.diamond, prev,
+          'Server data recovery (same Gmail)', '', '',
+          { currency: 'diamond' });
+      }
+      auditLog(me.id, 'account_restore_snapshot', me.id,
+        null, me.funId);
+      saveDb();
+      return send(res, 200, { ok: true, restored: true,
+        user: pubUser(me, true), balance: balance(me),
+        snapshot: accountSnapshot(me) });
     }
     if (pathName === '/api/me/wallet' && method === 'GET') {
       settleFoodWheel();
@@ -1871,6 +1991,7 @@ const server = http.createServer(async (req, res) => {
         conversion: { gems: 1000000, coins: 60000 },
         luckyGiftEnabled: !!(db.luckyGift && db.luckyGift.enabled &&
           luckyConfigValid(db.luckyGift)),
+        snapshot: accountSnapshot(me),
       });
     }
     // Gems -> Coins: 1,000,000 Gems = 60,000 Coins, atomic, duplicate band.
@@ -2747,8 +2868,30 @@ const server = http.createServer(async (req, res) => {
           }
           burst.claimedBy.push(me.id);
           changeCoin(me, 1000, 'reward', 'Treasure box');
+          // Treasure Gift free reward: app ke sabse saste FRAME /
+          // Chat Bubble me se jo abhi tak nahi mila, wahi free
+          // inventory me jayega (box number se baari-baari).
+          me.inventory = me.inventory || [];
+          const wantKind = burst.boxNo % 2 === 1 ? 'frame' : 'chat_bubble';
+          const freeItem = db.content
+            .filter((c) => c.kind === wantKind && c.status === 'published' &&
+              !me.inventory.some((i) => i.itemId === c.id))
+            .sort((a, b) => (a.price_coin || 0) - (b.price_coin || 0))[0] ||
+            db.content
+              .filter((c) => (c.kind === 'frame' || c.kind === 'chat_bubble') &&
+                c.status === 'published' &&
+                !me.inventory.some((i) => i.itemId === c.id))
+              .sort((a, b) => (a.price_coin || 0) - (b.price_coin || 0))[0];
+          if (freeItem) {
+            me.inventory.push({ itemId: freeItem.id, kind: freeItem.kind, at: now() });
+          }
           saveDb();
-          return send(res, 200, { ok: true, coin: 1000, balance: balance(me) });
+          return send(res, 200, {
+            ok: true, coin: 1000, balance: balance(me),
+            rewardItemId: freeItem ? freeItem.id : '',
+            rewardItemKind: freeItem ? freeItem.kind : '',
+            rewardItemName: freeItem ? freeItem.name : '',
+          });
         }
       }
       return err(res, 404, 'Treasure not found.');
@@ -3298,10 +3441,17 @@ const server = http.createServer(async (req, res) => {
               mine[b.outcome] = (mine[b.outcome] || 0) + b.amount;
             }
           }
+          // Winner pehle show nahi hoga: spinning ke beech chal
+          // raha round settlement me nahi aayega — light rukne
+          // (result) ke baad hi dikhega.
           const myPast = (db.foodWheelBets || [])
-            .filter((b) => b.userId === me.id && b.settled)
+            .filter((b) => b.userId === me.id && b.settled &&
+              (phase === 'result' || b.round < slot))
             .slice(-1)[0];
-          const lastSlot = phase === 'betting' ? slot - 1 : slot;
+          // Winner pehle show nahi hoga: spinning ke beech
+          // history me chal raha round nahi aayega, result
+          // phase me hi aayega jab light ruk chuki hogi.
+          const lastSlot = phase === 'result' ? slot : slot - 1;
           return send(res, 200, {
             roundId: `food_wheel-${slot}`, round: slot, phase,
             serverNow: Date.now(),
@@ -3395,7 +3545,11 @@ const server = http.createServer(async (req, res) => {
               mine[b.outcome] = (mine[b.outcome] || 0) + b.amount;
             }
           }
-          const settled = (db.greedyProBets || []).filter((b) => b.settled);
+          // Winner pehle show nahi hoga: spinning ke beech chal
+          // raha round history/settlement/leaderboard me nahi
+          // aayega — light rukne (result) ke baad hi dikhega.
+          const settled = (db.greedyProBets || []).filter((b) => b.settled &&
+            (phase === 'result' || b.round < slot));
           const mySettled = settled.filter((b) => b.userId === me.id);
           const myLastRound = mySettled.length
             ? Math.max(...mySettled.map((b) => b.round)) : -1;
@@ -3421,6 +3575,7 @@ const server = http.createServer(async (req, res) => {
           const lbMap = {};
           for (const g of (db.gameLog || [])) {
             if (g.game !== 'greedy_pro' || !(g.payout > 0)) continue;
+            if (phase !== 'result' && g.round >= slot) continue;
             if (dubaiDay(Date.parse(g.createdAt) || 0) !== today) continue;
             lbMap[g.userId] = (lbMap[g.userId] || 0) + g.payout;
           }
@@ -3435,6 +3590,7 @@ const server = http.createServer(async (req, res) => {
           // Mere records: aakhri 15 settle round ka bet/win.
           const recMap = {};
           for (const b of mySettled) {
+            if (b.round === slot && phase !== 'result') continue;
             if (!recMap[b.round]) {
               recMap[b.round] = { round: b.round, winner: b.winner,
                 bet: 0, win: 0 };
@@ -3444,7 +3600,7 @@ const server = http.createServer(async (req, res) => {
           }
           const records = Object.values(recMap)
             .sort((a, b) => b.round - a.round).slice(0, 15);
-          const lastSlot = phase === 'betting' ? slot - 1 : slot;
+          const lastSlot = phase === 'result' ? slot : slot - 1;
           return send(res, 200, {
             roundId: `greedy_pro-${slot}`, round: slot, phase,
             serverNow: Date.now(),

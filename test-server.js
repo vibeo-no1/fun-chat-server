@@ -16,7 +16,10 @@ const user = {
   dailyDay: 0, dailyDate: '', banned: false, createdAt: new Date().toISOString(),
 };
 fs.writeFileSync(DB, JSON.stringify({
-  users: [user, { ...user, id: 'guest-1', funId: 'FC1002', name: 'Guest User' }], rooms: [], giftLog: [], direct: [], reports: [],
+  users: [user, { ...user, id: 'guest-1', funId: 'FC1002', name: 'Guest User' },
+    { ...user, id: 'fresh-1', funId: 'FC8888', email: 'fresh@gmail.com',
+      googleSub: 'g-fresh', name: 'Fresh User', avatarUrl: '', handle: '',
+      bio: '', coin: 0, diamond: 0, gems: 0 }], rooms: [], giftLog: [], direct: [], reports: [],
   otps: {}, refresh: {}, idempotency: {}, seq: 2000, sessions: { 'sess-guest': { userId: 'guest-1', deviceId: 'test-device', createdAt: new Date().toISOString(), revoked: false } },
 }));
 const b64u = (x) => Buffer.from(x).toString('base64url');
@@ -486,6 +489,9 @@ function check(name, ok) {
       r.json.rules.combos.length === 2 &&
       r.json.rules.items[3].multiplier === 45 &&
       r.json.history.length === 10 && !!r.json.phase);
+    check('food wheel winner spinning me pehle show nahi',
+      r.json.phase === 'result' ||
+      (!r.json.lastSettlement || r.json.lastSettlement.round < r.json.round));
     const fwCoin = r.json.balance.coin;
     if (r.json.phase === 'betting') {
       r = await call('POST', '/api/games/food_wheel/bets',
@@ -523,6 +529,10 @@ function check(name, ok) {
       typeof r.json.jackpotPool === 'number' &&
       Array.isArray(r.json.leaderboard) &&
       Array.isArray(r.json.records) && !!r.json.phase);
+    check('greedy pro winner history me pehle nahi aata',
+      r.json.phase === 'result'
+        ? r.json.history[0].round === r.json.round
+        : r.json.history[0].round === r.json.round - 1);
     const gpCoin = r.json.balance.coin;
     const gpJackpot = r.json.jackpotPool;
     if (r.json.phase === 'betting') {
@@ -1030,6 +1040,42 @@ function check(name, ok) {
     r = await call('POST', '/api/me/wallet/play-purchase',
       { productId: 'coins_100' });
     check('play billing abhi active nahi coin nahi mila', r.status === 501);
+    // Same Gmail recovery (2026-12-24 defect): server data udne par
+    // khali nayi ID par signed snapshot se purani ID/DP/Coin wapas.
+    const fBody = b64u(JSON.stringify({
+      sub: 'fresh-1', exp: Math.floor(Date.now() / 1000) + 3600,
+    }));
+    const fSig = crypto.createHmac('sha256', SECRET)
+      .update(`${head}.${fBody}`).digest('base64url');
+    const freshAuth = { Authorization: `Bearer ${head}.${fBody}.${fSig}` };
+    const snapPayload = {
+      v: 1, email: 'fresh@gmail.com', sub: 'g-fresh', funId: 'FC1007',
+      name: 'Purana Naam', handle: 'purana_handle', bio: 'purani bio',
+      avatarUrl: 'https://example.com/dp.png', coverUrl: '',
+      coin: 75000, diamond: 0, gems: 5000, iat: Date.now(),
+    };
+    const snapBody = b64u(JSON.stringify(snapPayload));
+    const snapSig = crypto.createHmac('sha256', SECRET)
+      .update(`snapshot.${snapBody}`).digest('base64url');
+    const snap = `${snapBody}.${snapSig}`;
+    r = await call('POST', '/api/me/restore-snapshot',
+      { snapshot: `${snapBody}.nakli-sign` }, freshAuth);
+    check('nakli snapshot sign band coin nahi mila', r.status === 400);
+    r = await call('POST', '/api/me/restore-snapshot',
+      { snapshot: snap }, freshAuth);
+    check('same gmail khali ID par purani ID DP coin gems wapas',
+      r.json.restored === true && r.json.user.funId === 'FC1007' &&
+      r.json.user.avatarUrl === 'https://example.com/dp.png' &&
+      r.json.balance.coin === 75000 && r.json.balance.gems === 5000);
+    r = await call('POST', '/api/me/restore-snapshot',
+      { snapshot: snap }, freshAuth);
+    check('dobara restore par coin double nahi',
+      r.json.restored === false && r.json.balance.coin === 75000);
+    r = await call('GET', '/api/me', null, freshAuth);
+    check('me jawab me signed snapshot milta hai',
+      typeof r.json.snapshot === 'string' &&
+      r.json.snapshot.split('.').length === 2 &&
+      r.json.user.funId === 'FC1007');
   } finally {
     child.kill();
     fs.rmSync(DB, { force: true });
