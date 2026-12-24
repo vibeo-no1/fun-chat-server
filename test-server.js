@@ -12,12 +12,12 @@ const SECRET = 'test-secret';
 const user = {
   id: 'user-1', funId: 'FC1001', email: 'test@gmail.com', googleSub: 'g1',
   name: 'Test User', avatarUrl: '', level: 1, vipLevel: 0,
-  coin: 100000, diamond: 0, gems: 0, following: [], inventory: [],
+  coin: 1000000, diamond: 0, gems: 0, following: [], inventory: [],
   dailyDay: 0, dailyDate: '', banned: false, createdAt: new Date().toISOString(),
 };
 fs.writeFileSync(DB, JSON.stringify({
   users: [user, { ...user, id: 'guest-1', funId: 'FC1002', name: 'Guest User' }], rooms: [], giftLog: [], direct: [], reports: [],
-  otps: {}, refresh: {}, idempotency: {}, seq: 2000,
+  otps: {}, refresh: {}, idempotency: {}, seq: 2000, sessions: { 'sess-guest': { userId: 'guest-1', deviceId: 'test-device', createdAt: new Date().toISOString(), revoked: false } },
 }));
 const b64u = (x) => Buffer.from(x).toString('base64url');
 const head = b64u(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
@@ -33,6 +33,7 @@ const child = spawn('node', ['server.js'], {
   env: {
     ...process.env, PORT: '18101', DB_PATH: DB,
     JWT_SECRET: SECRET, ADMIN_KEY: 'test-admin',
+    MODERATOR_KEY: 'test-mod', WALLET_ADMIN_KEY: 'test-wallet',
     // Voice test ke nakli LiveKit keys — asli keys kabhi test me nahi.
     LIVEKIT_URL: 'wss://test.livekit.cloud',
     LIVEKIT_API_KEY: 'test-key', LIVEKIT_API_SECRET: 'test-voice-secret',
@@ -61,7 +62,7 @@ function check(name, ok) {
     let r = await call('GET', '/health');
     check('health', r.json.ok === true);
     r = await call('GET', '/api/me');
-    check('me + wallet', r.json.user.funId === 'FC1001' && r.json.balance.coin === 100000);
+    check('me + wallet', r.json.user.funId === 'FC1001' && r.json.balance.coin === 1000000);
     r = await call('PATCH', '/api/me/profile', {
       displayName: 'ʀᴏꜱᴇ ʜᴀʀᴛ 💖', handle: '@rosehart', bio: 'Music lover',
       avatarUrl: 'data:image/png;base64,iVBORw0KGgo=',
@@ -74,12 +75,12 @@ function check(name, ok) {
       r.json.user.coverUrl.startsWith('data:image/'));
     r = await call('POST', '/api/rooms', { name: 'Test Room', hashtag: 'Fun', seatCount: 12 });
     const roomId = r.json.room.id;
-    check('room bana 12 seat', !!roomId && r.json.room.seatCount === 12);
+    check('room bana 14 seat', !!roomId && r.json.room.seatCount === 14);
     check('chatroom DP = profile DP', r.json.room.avatarUrl.startsWith('data:image/'));
     r = await call('POST', `/api/rooms/${roomId}/join`, {});
     check('join owner', r.json.role === 'owner');
     r = await call('GET', `/api/rooms/${roomId}/seats`);
-    check('12 seat list', Array.isArray(r.json) && r.json.length === 12);
+    check('14 seat list', Array.isArray(r.json) && r.json.length === 14);
     // Voice: host seat par hai, mic on — bol sakta hai, sirf mic.
     r = await call('POST', `/api/rooms/${roomId}/voice-token`, {});
     const vHead = r.json.token.split('.')[0];
@@ -122,20 +123,62 @@ function check(name, ok) {
       receiverId: user.id, giftId: 'gift:rose', qty: 1,
       currency: 'coin', context: 'room', roomId,
     });
-    check('gift coin kata', r.json.balance.coin === 99950);
+    check('self gift coin kata 20000 rose gems 200000 mile',
+      r.json.balance.coin === 980000 && r.json.balance.gems === 200000 &&
+      r.json.selfGift === true && r.json.gemsCredit === 200000);
+    // 20 naye gift: purana gaya, keemat 20,000-50,000, photo server par.
+    r = await call('GET', '/api/gifts');
+    check('20 purane gift + 40 luxury gift catalog me',
+      Array.isArray(r.json) && r.json.length === 60 &&
+      r.json.filter((g) => g.category === 'popular').length === 20 &&
+      r.json.filter((g) => g.category === 'popular')
+        .every((g) => g.priceCoin >= 20000 && g.priceCoin <= 50000 &&
+          g.asset_url.includes('/assets/gifts_20/')) &&
+      r.json.filter((g) => g.category.startsWith('luxury_')).length === 40 &&
+      ['luxury_festival', 'luxury_army', 'luxury_dress']
+        .every((c) => r.json.filter((g) => g.category === c).length === 10) &&
+      ['luxury_teddy', 'luxury_couple']
+        .every((c) => r.json.filter((g) => g.category === c).length === 5) &&
+      r.json.filter((g) => g.category.startsWith('luxury_'))
+        .every((g) => g.asset_url.includes('/assets/gifts_luxury/')) &&
+      !r.json.some((g) => g.id === 'gift:kiss'));
+    const giftPhoto = await fetch(base + '/assets/gifts_20/castle.png');
+    check('castle gift photo server se khulti hai PNG',
+      giftPhoto.status === 200 &&
+      (giftPhoto.headers.get('content-type') || '').includes('image/png'));
+    const badGift = await fetch(base + '/assets/gifts_20/kiss.png');
+    check('purana kiss gift photo band 404', badGift.status === 404);
+    const luxPhoto = await fetch(base + '/assets/gifts_luxury/royal_teddy.png');
+    check('luxury teddy photo server se khulti hai PNG',
+      luxPhoto.status === 200 &&
+      (luxPhoto.headers.get('content-type') || '').includes('image/png'));
+    // Admin se luxury keemat badlo, app catalog me wahi dikhe, coin wahi kate.
+    await call('PATCH', '/api/admin/gifts/' +
+      encodeURIComponent('gift:royal_teddy'),
+      { priceCoin: 123456 }, { 'X-Admin-Key': 'test-admin' });
+    r = await call('GET', '/api/gifts');
+    check('admin wali luxury keemat catalog me dikhi',
+      r.json.find((g) => g.id === 'gift:royal_teddy').priceCoin === 123456);
+    r = await call('POST', '/api/gifts/send', {
+      receiverId: user.id, giftId: 'gift:royal_teddy', qty: 1,
+      currency: 'coin', context: 'room', roomId,
+    });
+    check('luxury gift admin keemat se coin kata',
+      r.json.balance.coin === 980000 - 123456 &&
+      r.json.gemsCredit === 1234560);
     // PK Battle teeno mode server par asal shuru + gift score
     r = await call('POST', `/api/rooms/${roomId}/battles`,
       { mode: 'team', teamSize: 4, durationMinutes: 2 });
     check('team battle shuru', r.status === 201 &&
       r.json.battle.mode === 'team' && r.json.battle.teamSize === 4);
     const teamBattleId = r.json.battle.id;
-    // Host battle se bahar: Host ko gift score me nahi judega.
+    // Host ko gift bhi battle me count hoga (coin gayab nahi).
     await call('POST', '/api/gifts/send', {
       receiverId: user.id, giftId: 'gift:rose', qty: 1,
       currency: 'coin', context: 'battle', roomId,
     });
     r = await call('GET', `/api/rooms/${roomId}/battles/active`);
-    check('host battle se bahar score 0', r.json.battle.scoreA === 0);
+    check('host ko gift battle count scoreA', r.json.battle.scoreA > 0);
     // Guest seat 3 (red) par baithe user ko gift scoreA me judega.
     await call('POST', `/api/rooms/${roomId}/seats/3/assign`,
       { userId: 'guest-1' });
@@ -162,25 +205,170 @@ function check(name, ok) {
       currency: 'coin', context: 'battle', roomId,
     });
     r = await call('GET', `/api/rooms/${roomId}/battles/active`);
-    check('every user host bahar, guest ka score',
-      !r.json.battle.userScores[user.id] &&
+    check('every user host + guest dono ka score count',
+      r.json.battle.userScores[user.id].score > 0 &&
       r.json.battle.userScores['guest-1'].score > 0);
     await call('POST', `/api/rooms/${roomId}/battles/${everyId}/settle`, {});
     r = await call('POST', `/api/rooms/${roomId}/battles`,
       { mode: 'other_room', opponentRoomId: 'nahi-hai', durationMinutes: 10 });
     check('other room galat select band', r.status === 400);
     r = await call('GET', '/api/content/manifest?kind=frame');
-    check('draft frame nahi dikhta', r.json.items.length === 0);
+    const vipFrames = r.json.items.filter(
+      (i) => i.metadata && i.metadata.pack === 'vip_frame_20');
+    check('20 VIP frame published 50000 coin photo ke sath',
+      vipFrames.length === 20 &&
+      vipFrames.every((i) => i.price_coin === 50000 &&
+        i.status === 'published' &&
+        i.asset_url.endsWith('.png') &&
+        i.asset_url.includes('/assets/vip_frames/')));
+    const frame30 = r.json.items.filter(
+      (i) => i.metadata && i.metadata.pack === 'frame_30');
+    const priceOf = (key) => {
+      const it = frame30.find((i) => i.asset_key === key);
+      return it ? it.price_coin : -1;
+    };
+    check('30 frame published line ke hisaab se keemat',
+      frame30.length === 30 &&
+      frame30.every((i) => i.status === 'published' &&
+        i.asset_url.includes('/assets/frames_30/')) &&
+      // Upar wali line 5k, fir 10k / 15k / 20k / 25k.
+      priceOf('frames_30/CuteAnimal/Frame_CuteAnimal_01.png') === 5000 &&
+      priceOf('frames_30/Fire/Frame_Fire_01.png') === 5000 &&
+      priceOf('frames_30/Fire/Frame_Fire_02.png') === 10000 &&
+      priceOf('frames_30/Flower/Frame_Flower_02.png') === 10000 &&
+      priceOf('frames_30/Flower/Frame_Flower_03.png') === 15000 &&
+      priceOf('frames_30/Flower/Frame_Flower_08.png') === 15000 &&
+      priceOf('frames_30/Flower/Frame_Flower_09.png') === 20000 &&
+      priceOf('frames_30/Love/Frame_Love_04.png') === 20000 &&
+      priceOf('frames_30/Love/Frame_Love_05.png') === 25000 &&
+      priceOf('frames_30/Love/Frame_Love_10.png') === 25000 &&
+      [5000, 10000, 15000, 20000, 25000].every((p) =>
+        frame30.filter((i) => i.price_coin === p).length === 6));
+    const framePhoto = await fetch(vipFrames[0].asset_url);
+    const frameBytes = Buffer.from(await framePhoto.arrayBuffer());
+    check('frame photo server se khulti hai PNG',
+      framePhoto.status === 200 && frameBytes.length > 10000 &&
+      frameBytes[0] === 0x89 && frameBytes[1] === 0x50);
+    const frame30Photo = await fetch(frame30[0].asset_url);
+    const frame30Bytes = Buffer.from(await frame30Photo.arrayBuffer());
+    check('30 frame photo server se khulti hai PNG',
+      frame30Photo.status === 200 && frame30Bytes.length > 10000 &&
+      frame30Bytes[0] === 0x89 && frame30Bytes[1] === 0x50);
+    r = await call('GET', '/api/admin/content', null,
+      { 'X-Admin-Key': 'test-admin' });
+    check('admin me frame photo + published dikha',
+      r.json.filter((i) => i.kind === 'frame').length === 50 &&
+      r.json.filter((i) => i.kind === 'frame')
+        .every((i) => i.status === 'published' && i.asset_url));
     r = await call('PATCH',
       `/api/admin/content/${encodeURIComponent('frame:vip_frames/VIP_Frame_01')}`,
       { status: 'published' }, { 'X-Admin-Key': 'test-admin' });
     check('admin published', r.json.status === 'published');
-    r = await call('GET', '/api/content/manifest?kind=frame');
-    check('published frame dikhta', r.json.items.length === 1 &&
-      r.json.items[0].price_coin === 50000);
     r = await call('POST', '/api/me/store/purchase',
       { itemId: 'frame:vip_frames/VIP_Frame_01', kind: 'frame', currency: 'coin' });
     check('frame khareeda 50000 kata', r.json.amountPaid === 50000);
+    r = await call('POST', '/api/me/store/purchase',
+      { itemId: 'frame:frames_30/CuteAnimal/Frame_CuteAnimal_01',
+        kind: 'frame', currency: 'coin' });
+    check('30 frame wala 5000 coin me khareeda', r.json.amountPaid === 5000);
+    r = await call('GET', '/api/content/manifest?kind=chat_bubble');
+    const bubbles30 = r.json.items.filter(
+      (i) => i.metadata && i.metadata.pack === 'chat_bubble_30_premium');
+    const bubblePriceOf = (key) => {
+      const it = bubbles30.find((i) => i.asset_key === key);
+      return it ? it.price_coin : -1;
+    };
+    check('30 chat bubble published category keemat', bubbles30.length === 30 &&
+      bubbles30.every((i) => i.status === 'published' &&
+        i.asset_url.includes('/assets/chat_bubbles_premium/')) &&
+      bubblePriceOf('chat_bubbles_premium/Flower/Flower_01.png') === 10000 &&
+      bubblePriceOf('chat_bubbles_premium/Flower/Flower_10.png') === 10000 &&
+      bubblePriceOf('chat_bubbles_premium/Fire/Fire_01.png') === 15000 &&
+      bubblePriceOf('chat_bubbles_premium/Fire/Fire_05.png') === 15000 &&
+      bubblePriceOf('chat_bubbles_premium/CuteAnimal/CuteAnimal_01.png') === 20000 &&
+      bubblePriceOf('chat_bubbles_premium/CuteAnimal/CuteAnimal_05.png') === 20000 &&
+      bubblePriceOf('chat_bubbles_premium/Love/Love_01.png') === 50000 &&
+      bubblePriceOf('chat_bubbles_premium/Love/Love_10.png') === 50000 &&
+      bubbles30.filter((i) => i.price_coin === 10000).length === 10 &&
+      bubbles30.filter((i) => i.price_coin === 15000).length === 5 &&
+      bubbles30.filter((i) => i.price_coin === 20000).length === 5 &&
+      bubbles30.filter((i) => i.price_coin === 50000).length === 10 &&
+      bubbles30.every((i) => i.metadata.bg_color &&
+        i.metadata.text_color));
+    const bubblePhoto = await fetch(bubbles30[0].asset_url);
+    const bubbleBytes = Buffer.from(await bubblePhoto.arrayBuffer());
+    check('chat bubble photo server se khulti hai PNG',
+      bubblePhoto.status === 200 && bubbleBytes.length > 10000 &&
+      bubbleBytes[0] === 0x89 && bubbleBytes[1] === 0x50);
+    // 50 3D Audio Emoji server par animated GIF.
+    const emojiBase = bubbles30[0].asset_url.split('/assets/')[0];
+    const emojiPaths = [
+      ...Array.from({ length: 20 }, (_, i) =>
+        `Love/Love_${String(i + 1).padStart(2, '0')}.gif`),
+      ...['Kiss', 'Angry', 'Fight'].flatMap((c) =>
+        Array.from({ length: 10 }, (_, i) =>
+          `${c}/${c}_${String(i + 1).padStart(2, '0')}.gif`)),
+    ];
+    let emojiOk = 0;
+    for (const ep of emojiPaths) {
+      const er = await fetch(`${emojiBase}/assets/audio_emoji_3d/${ep}`);
+      const eb = Buffer.from(await er.arrayBuffer());
+      // GIF89a + animation ke liye ek se zyada frame (0x21 0xF9).
+      const frames = eb.toString('latin1').split('\x21\xf9').length - 1;
+      if (er.status === 200 && eb.length > 10000 &&
+        eb.toString('ascii', 0, 6) === 'GIF89a' && frames > 1 &&
+        (er.headers.get('content-type') || '').includes('image/gif')) {
+        emojiOk++;
+      }
+    }
+    check('50 3d audio emoji server par animated gif', emojiOk === 50);
+    const badEmoji = await fetch(
+      `${emojiBase}/assets/audio_emoji_3d/Love/Love_21.gif`);
+    check('galat audio emoji band', badEmoji.status === 404);
+    r = await call('POST', '/api/me/store/purchase',
+      { itemId: 'bubble:chat_bubbles_premium/Flower/Flower_01',
+        kind: 'chat_bubble', currency: 'coin' });
+    check('flower bubble 10000 coin me khareeda', r.json.amountPaid === 10000);
+    // Bubble equip: khareeda hua select hoga, comment bubble ke
+    // andar jayega, dusre ko bhi wahi bubble dikhega.
+    r = await call('POST', '/api/me/bubble/equip',
+      { itemId: 'bubble:chat_bubbles_premium/Love/Love_01' });
+    check('bina khareede bubble equip nahi hota', r.status === 404);
+    r = await call('POST', '/api/me/bubble/equip',
+      { itemId: 'bubble:chat_bubbles_premium/Flower/Flower_01' });
+    check('khareeda bubble equip hua',
+      r.json.equippedBubbleId ===
+        'bubble:chat_bubbles_premium/Flower/Flower_01');
+    r = await call('GET', '/api/me/inventory?kind=chat_bubble');
+    check('inventory me equipped bubble dikha',
+      r.json.some((i) => i.equipped === true &&
+        i.itemId === 'bubble:chat_bubbles_premium/Flower/Flower_01'));
+    r = await call('POST', `/api/rooms/${roomId}/chat`,
+      { body: 'Mera comment bubble ke andar' });
+    check('comment ke sath bubble gaya',
+      (r.json.bubbleUrl || '').includes(
+        '/assets/chat_bubbles_premium/Flower/Flower_01.png') &&
+      r.json.bubbleDarkText === true &&
+      r.json.bubbleBg === '#FBE5E4' &&
+      r.json.bubbleTextColor === '#60120E');
+    r = await call('GET', `/api/rooms/${roomId}/chat`);
+    check('dusre user ko chat me bubble dikhega',
+      r.json.some((m) => m.body === 'Mera comment bubble ke andar' &&
+        (m.bubbleUrl || '').includes('Flower_01.png') &&
+        m.bubbleBg === '#FBE5E4'));
+    // Comment limit 150 character (user 2026-12-24).
+    r = await call('POST', `/api/rooms/${roomId}/chat`,
+      { body: 'A'.repeat(200) });
+    check('comment 150 character par rukta hai',
+      r.json.body.length === 150);
+    r = await call('POST', `/api/rooms/${roomId}/chat`,
+      { body: '[sticker:test]' });
+    check('sticker token par bubble nahi lagta', !r.json.bubbleUrl);
+    r = await call('POST', '/api/me/bubble/equip', { itemId: '' });
+    check('bubble hataya gaya', r.json.equippedBubbleId === '');
+    r = await call('POST', `/api/rooms/${roomId}/chat`,
+      { body: 'Normal comment' });
+    check('bubble bina normal comment', !r.json.bubbleUrl);
     r = await call('POST', '/api/auth/email-otp/request', { email: 'a@gmail.com' });
     check('gmail setup na ho to saaf error', r.status === 503);
     // Leaderboard: naam/DP/broad gifting se, click ke liye ID sath
@@ -259,8 +447,16 @@ function check(name, ok) {
     await call('PATCH', '/api/admin/games/greedy_lion',
       { enabled: true }, AK);
     r = await call('GET', '/api/games/greedy_lion/current');
-    check('game ON + naya minBet multiplier',
-      r.json.minBet === 200 && r.json.rules.items[0].multiplier === 5);
+    check('game ON + naya minBet, lion multiplier pakke HTML wale',
+      r.json.minBet === 200 && r.json.rules.items[0].id === 'pizza' &&
+      r.json.rules.items[0].multiplier === 45 &&
+      r.json.rules.items[7].id === 'cherry' &&
+      r.json.rules.items[0].multiplier === 45 &&
+      r.json.rules.items.length === 8 &&
+      r.json.rules.bonuses.length === 2 &&
+      r.json.history.length === 10 &&
+      r.json.globalHistory.length === 15 &&
+      typeof r.json.jackpotPool === 'number' && !!r.json.phase);
     // Naya game app se register hote hi Admin control apne aap,
     // aur Admin ki purani setting register se overwrite nahi hoti.
     r = await call('POST', '/api/games/register', { games: [
@@ -279,6 +475,144 @@ function check(name, ok) {
     r = await call('GET', '/api/games/greedy_tiger/current');
     check('naya game app me khulta hai apne items ke sath',
       r.json.rules.items[0].name === 'Tiger');
+    // Food Wheel: 8 item + Salad/Pizza, Admin control apne aap,
+    // bet par server coin katega, galat item par nahi katega.
+    r = await call('GET', '/api/admin/games', null, AK);
+    check('food wheel admin control apne aap bana',
+      r.json.some((g) => g.id === 'food_wheel' && g.enabled));
+    r = await call('GET', '/api/games/food_wheel/current');
+    check('food wheel 8 item salad pizza history',
+      r.json.rules.items.length === 8 &&
+      r.json.rules.combos.length === 2 &&
+      r.json.rules.items[3].multiplier === 45 &&
+      r.json.history.length === 10 && !!r.json.phase);
+    const fwCoin = r.json.balance.coin;
+    if (r.json.phase === 'betting') {
+      r = await call('POST', '/api/games/food_wheel/bets',
+        { selections: [{ outcome: 'carrot', amount: 3000 },
+          { outcome: 'salad', amount: 3000 }] });
+      check('food wheel bet server coin kata',
+        r.json.ok === true && r.json.balance.coin === fwCoin - 6000);
+      r = await call('GET', '/api/games/food_wheel/current');
+      check('food wheel mere bet dikhe',
+        r.json.myBets.carrot === 3000 && r.json.myBets.salad === 3000);
+    } else {
+      r = await call('POST', '/api/games/food_wheel/bets',
+        { selections: [{ outcome: 'carrot', amount: 3000 }] });
+      check('food wheel bet band samay coin nahi kata', r.status === 400);
+    }
+    r = await call('POST', '/api/games/food_wheel/bets',
+      { selections: [{ outcome: 'galat', amount: 3000 }] });
+    check('food wheel galat item band', r.status === 400);
+    // Greedy Pro: 8 pod + Pizza/Salad bonus, Admin control apne
+    // aap, bet par server coin + jackpot pool ka 25%.
+    r = await call('GET', '/api/admin/games', null, AK);
+    check('greedy pro admin control apne aap bana',
+      r.json.some((g) => g.id === 'greedy_pro' && g.enabled));
+    r = await call('GET', '/api/games/greedy_pro/current');
+    check('greedy pro 8 pod naye item bonus history jackpot',
+      r.json.rules.items.length === 8 &&
+      r.json.rules.items[0].id === 'watermelon' &&
+      r.json.rules.items[0].multiplier === 5 &&
+      r.json.rules.items[4].id === 'sheep' &&
+      r.json.rules.items[4].multiplier === 10 &&
+      r.json.rules.items[7].id === 'elephant' &&
+      r.json.rules.items[7].multiplier === 45 &&
+      r.json.rules.bonuses.length === 2 &&
+      r.json.history.length === 9 &&
+      typeof r.json.jackpotPool === 'number' &&
+      Array.isArray(r.json.leaderboard) &&
+      Array.isArray(r.json.records) && !!r.json.phase);
+    const gpCoin = r.json.balance.coin;
+    const gpJackpot = r.json.jackpotPool;
+    if (r.json.phase === 'betting') {
+      r = await call('POST', '/api/games/greedy_pro/bets',
+        { selections: [{ outcome: 'peas', amount: 1000 },
+          { outcome: 'elephant', amount: 1000 }] });
+      check('greedy pro bet server coin kata jackpot badha',
+        r.json.ok === true && r.json.balance.coin === gpCoin - 2000 &&
+        r.json.jackpotPool === gpJackpot + 500);
+      r = await call('GET', '/api/games/greedy_pro/current');
+      check('greedy pro mere bet dikhe',
+        r.json.myBets.peas === 1000 && r.json.myBets.elephant === 1000);
+    } else {
+      r = await call('POST', '/api/games/greedy_pro/bets',
+        { selections: [{ outcome: 'peas', amount: 1000 }] });
+      check('greedy pro bet band samay coin nahi kata', r.status === 400);
+    }
+    r = await call('POST', '/api/games/greedy_pro/bets',
+      { selections: [{ outcome: 'pizza', amount: 1000 }] });
+    check('greedy pro pizza par bet band (bonus hai)', r.status === 400);
+    r = await call('POST', '/api/games/greedy_pro/bets',
+      { selections: [{ outcome: 'galat', amount: 1000 }] });
+    check('greedy pro galat item band', r.status === 400);
+    // Greedy Lion (HTML convert): 8 booth + Salad/Pizza bonus,
+    // bet par server coin + jackpot 25%, bonus par bet band.
+    r = await call('GET', '/api/games/greedy_lion/current');
+    const glCoin = r.json.balance.coin;
+    const glJackpot = r.json.jackpotPool;
+    if (r.json.phase === 'betting') {
+      r = await call('POST', '/api/games/greedy_lion/bets',
+        { selections: [{ outcome: 'corn', amount: 3000 },
+          { outcome: 'pizza', amount: 3000 }] });
+      check('greedy lion bet server coin kata jackpot badha',
+        r.json.ok === true && r.json.balance.coin === glCoin - 6000 &&
+        r.json.jackpotPool === glJackpot + 1500);
+      r = await call('GET', '/api/games/greedy_lion/current');
+      check('greedy lion mere bet dikhe',
+        r.json.myBets.corn === 3000 && r.json.myBets.pizza === 3000);
+    } else {
+      r = await call('POST', '/api/games/greedy_lion/bets',
+        { selections: [{ outcome: 'corn', amount: 3000 }] });
+      check('greedy lion bet band samay coin nahi kata', r.status === 400);
+    }
+    r = await call('POST', '/api/games/greedy_lion/bets',
+      { selections: [{ outcome: 'salad', amount: 3000 }] });
+    check('greedy lion salad par bet band (bonus hai)', r.status === 400);
+    r = await call('POST', '/api/games/greedy_lion/bets',
+      { selections: [{ outcome: 'galat', amount: 3000 }] });
+    check('greedy lion galat item band', r.status === 400);
+    // Bounty Racing (HTML convert): 10 car zone, bet par server
+    // coin + jackpot 20%, galat item band, Admin OFF par band.
+    r = await call('GET', '/api/games/bounty_racing/current');
+    check('bounty racing 10 zone + history + jackpot mila',
+      r.json.rules.items.length === 10 &&
+      r.json.rules.items[0].id === 'vw' &&
+      r.json.rules.items[0].multiplier === 2 &&
+      r.json.rules.items[6].id === 'bugatti' &&
+      r.json.rules.items[6].multiplier === 100 &&
+      r.json.history.length === 10 &&
+      typeof r.json.jackpotPool === 'number' && !!r.json.phase);
+    const brCoin = r.json.balance.coin;
+    const brJackpot = r.json.jackpotPool;
+    if (r.json.phase === 'betting') {
+      r = await call('POST', '/api/games/bounty_racing/bets',
+        { selections: [{ outcome: 'vw', amount: 3000 },
+          { outcome: 'bugatti', amount: 2000 }] });
+      check('bounty racing bet server coin kata jackpot 20% badha',
+        r.json.ok === true && r.json.balance.coin === brCoin - 5000 &&
+        r.json.jackpotPool === brJackpot + 1000);
+      r = await call('GET', '/api/games/bounty_racing/current');
+      check('bounty racing mere bet dikhe',
+        r.json.myBets.vw === 3000 && r.json.myBets.bugatti === 2000);
+    } else {
+      r = await call('POST', '/api/games/bounty_racing/bets',
+        { selections: [{ outcome: 'vw', amount: 3000 }] });
+      check('bounty racing bet band samay coin nahi kata', r.status === 400);
+    }
+    r = await call('POST', '/api/games/bounty_racing/bets',
+      { selections: [{ outcome: 'galat', amount: 3000 }] });
+    check('bounty racing galat item band', r.status === 400);
+    r = await call('GET', '/api/admin/games', null, AK);
+    check('bounty racing admin control apne aap bana',
+      r.json.some((g) => g.id === 'bounty_racing' &&
+        g.items.length === 10));
+    await call('PATCH', '/api/admin/games/bounty_racing',
+      { enabled: false }, AK);
+    r = await call('GET', '/api/games/bounty_racing/current');
+    check('bounty racing admin OFF par game band', r.status === 403);
+    await call('PATCH', '/api/admin/games/bounty_racing',
+      { enabled: true }, AK);
     r = await call('POST', '/api/admin/games', { name: 'Greedy Panda' }, AK);
     check('admin se add game control bana', r.json.id === 'greedy_panda');
     r = await call('GET', '/api/me');
@@ -311,8 +645,391 @@ function check(name, ok) {
     r = await call('GET', '/api/admin/users', null, AK);
     check('purane account se gmail hata',
       r.json.find((u) => u.funId === 'FC1001').email === '');
+    r = await call('GET', '/api/admin/user-lookup?q=FC1002', null, AK);
+    check('coin dalna lookup naam dp wallet',
+      r.json.user.name === 'Guest User' && 'avatarUrl' in r.json.user &&
+      typeof r.json.user.balance.coin === 'number');
+    r = await call('GET', '/api/admin/user-lookup?q=FC9999', null, AK);
+    check('coin dalna lookup galat id 404', r.status === 404);
+    r = await call('POST', '/api/admin/wallet/adjust',
+      { userId: 'FC1002', amount: 500, reason: 'Test coin' }, AK);
+    check('coin dalna jawab me naam dp',
+      r.json.user.name === 'Guest User' && 'avatarUrl' in r.json.user);
+    r = await call('POST', '/api/admin/banners',
+      { title: 'Mega Event', subtitle: 'Aaj raat',
+        details: 'Pura details: inaam 10000 coin, raat 9 baje.',
+        action: 'event', active: true }, AK);
+    check('event banner bana details ke sath',
+      r.status === 201 && r.json.details.includes('Pura details'));
+    r = await call('GET', '/api/announcements');
+    check('event inbox official me pura details',
+      JSON.stringify(r.json).includes('Pura details'));
+    r = await call('GET', `/api/rooms/${roomId}/seats`);
+    check('room me 14 seat host cohost 12 guest',
+      Array.isArray(r.json) && r.json.length === 14);
     r = await call('GET', '/api/admin/dashboard', null, { 'X-Admin-Key': 'galat' });
     check('galat admin key band', r.status === 401);
+
+    // ---------- Security system tests (2026-12-24) ----------
+    const noAuth = { Authorization: '' };
+    r = await call('POST', '/api/gifts/send',
+      { receiverId: 'guest-1', giftId: 'gift:rose', qty: 1 }, noAuth);
+    check('security guest gift band', r.status === 401);
+    r = await call('GET', '/api/me', null, { Authorization: 'Bearer galat.token.yaha' });
+    check('security nakli token band', r.status === 401);
+    const expBody = b64u(JSON.stringify({ sub: user.id, exp: 1000 }));
+    const expSig = crypto.createHmac('sha256', SECRET)
+      .update(`${head}.${expBody}`).digest('base64url');
+    r = await call('GET', '/api/me', null,
+      { Authorization: `Bearer ${head}.${expBody}.${expSig}` });
+    check('security expired token band', r.status === 401);
+    r = await call('POST', '/api/admin/wallet/adjust',
+      { userId: 'FC1002', amount: 100 }, AK);
+    check('security admin coin bina reason band', r.status === 400);
+    r = await call('POST', '/api/admin/wallet/adjust',
+      { userId: 'FC1002', amount: -999999999, reason: 'test' }, AK);
+    check('security negative balance band', r.status === 400);
+    r = await call('POST', '/api/admin/wallet/adjust',
+      { userId: 'FC1002', amount: 100, reason: 'mod test' },
+      { 'X-Admin-Key': 'test-mod' });
+    check('security moderator coin nahi de sakta', r.status === 403);
+    r = await call('GET', '/api/admin/reports', null,
+      { 'X-Admin-Key': 'test-mod' });
+    check('security moderator report dekh sakta', r.status === 200);
+    r = await call('GET', '/api/me/wallet/transactions');
+    check('security apni wallet history dikhi',
+      Array.isArray(r.json.items) && r.json.items.length > 0 &&
+      r.json.items.every((t) => t.userId === user.id));
+    const balBeforeDup = (await call('GET', '/api/me/wallet')).json.coin;
+    const dupHeaders = { 'Idempotency-Key': 'security-dup-1' };
+    r = await call('POST', '/api/gifts/send',
+      { receiverId: 'guest-1', giftId: 'gift:rose', qty: 1 }, dupHeaders);
+    const dupFirst = r.json.balance.coin;
+    r = await call('POST', '/api/gifts/send',
+      { receiverId: 'guest-1', giftId: 'gift:rose', qty: 1 }, dupHeaders);
+    check('security duplicate gift dobara coin nahi kata',
+      dupFirst === balBeforeDup - 20000 && r.json.balance.coin === dupFirst);
+    r = await call('PATCH', '/api/me/profile',
+      { userId: 'guest-1', displayName: 'Hacked Name' });
+    const guestAfter = await call('GET', '/api/users/guest-1');
+    check('security dusre ka profile edit band (IDOR)',
+      guestAfter.json.name === 'Guest User');
+    r = await call('GET', '/api/admin/audit-logs', null, AK);
+    check('security admin audit log + alert record',
+      Array.isArray(r.json.items) && r.json.items.length > 0 &&
+      Array.isArray(r.json.alerts));
+    const guestBody = b64u(JSON.stringify({
+      sub: 'guest-1', sid: 'sess-guest',
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    }));
+    const guestSig = crypto.createHmac('sha256', SECRET)
+      .update(`${head}.${guestBody}`).digest('base64url');
+    const guestAuth = { Authorization: `Bearer ${head}.${guestBody}.${guestSig}` };
+    r = await call('GET', '/api/me', null, guestAuth);
+    check('security session token chala', r.status === 200);
+    r = await call('POST', '/api/auth/logout', {}, guestAuth);
+    check('security logout ho gaya', r.json.ok === true);
+    r = await call('GET', '/api/me', null, guestAuth);
+    check('security logout ke baad purana token band', r.status === 401);
+
+    // ---------- Account rules tests (2026-12-24) ----------
+    r = await call('PATCH', '/api/me/profile', { handle: 'rosehart' });
+    check('account wahi username dobara chal gaya',
+      r.json.user.handle === 'rosehart');
+    r = await call('PATCH', '/api/me/profile', { handle: 'partner_two' });
+    check('account username 15 din se pehle band', r.status === 400);
+    r = await call('PATCH', '/api/me/profile', { email: 'new@gmail.com' });
+    check('account email user khud nahi badal sakta', r.status === 403);
+    r = await call('POST', '/api/admin/email-change',
+      { userId: 'FC1002', newEmail: 'guest-new@gmail.com' }, AK);
+    check('account email change bina wajah band', r.status === 400);
+    r = await call('POST', '/api/admin/email-change',
+      { userId: 'FC1002', newEmail: 'guest-new@gmail.com',
+        reason: 'ownership verified' }, AK);
+    check('account email official team ne badla', r.status === 200);
+    r = await call('POST', '/api/admin/users/guest-1/ban',
+      { durationHours: 24, reason: 'test temporary' }, AK);
+    check('account temporary ban status',
+      r.json.status === 'temporarily_suspended');
+    r = await call('POST', '/api/gifts/send',
+      { receiverId: 'guest-1', giftId: 'gift:rose', qty: 1 });
+    check('account main user gift bhej sakta hai (ban dusre par hai)',
+      r.status === 200);
+    r = await call('POST', '/api/admin/users/guest-1/unban', {}, AK);
+    check('account unban par status active', r.json.status === 'active');
+    r = await call('POST', '/api/admin/device-ban',
+      { deviceId: 'bad-device-1', reason: 'test' }, AK);
+    check('account device ban laga', r.json.deviceBanned === true);
+    r = await call('POST', '/api/admin/device-ban',
+      { deviceId: 'bad-device-1', banned: false }, AK);
+    check('account device unban hua', r.json.deviceBanned === false);
+    r = await call('GET', '/api/me');
+    check('account status active + creation time record',
+      r.json.user.status === 'active' && !!r.json.user.createdAt);
+    r = await call('POST', '/api/me/delete-account', {},
+      { Authorization: '' });
+    check('account guest delete nahi kar sakta', r.status === 401);
+    // ---------- Profile & Privacy tests (2026-12-24) ----------
+    const gBody2 = b64u(JSON.stringify({
+      sub: 'guest-1', exp: Math.floor(Date.now() / 1000) + 3600,
+    }));
+    const gSig2 = crypto.createHmac('sha256', SECRET)
+      .update(`${head}.${gBody2}`).digest('base64url');
+    const guestAuth2 = { Authorization: `Bearer ${head}.${gBody2}.${gSig2}` };
+    const noAuthP = { Authorization: '' };
+    r = await call('PATCH', '/api/me/profile', {
+      gender: 'Female', birthday: '2000-01-15', country: 'India',
+      language: 'Hindi',
+      privacy: { showBirthday: false, showAge: false },
+    });
+    check('profile gender birthday country language save',
+      r.json.user.gender === 'Female' && r.json.user.country === 'India' &&
+      r.json.user.language === 'Hindi' && r.json.user.age >= 24);
+    r = await call('GET', '/api/users/user-1', null, noAuthP);
+    check('profile hidden birthday age API se bhi nahi',
+      r.json.birthday === '' && r.json.age === null &&
+      r.json.gender === 'Female' && r.json.country === 'India');
+    r = await call('PATCH', '/api/me/profile',
+      { bio: 'visit www.example.com' });
+    check('profile bio link band', r.status === 400);
+    r = await call('PATCH', '/api/me/profile', { avatarUrl: '' });
+    check('profile DP remove default', r.json.user.avatarUrl === '');
+    r = await call('PATCH', '/api/me/profile',
+      { avatarUrl: 'data:image/png;base64,iVBORw0KGgo=', coverUrl: '' });
+    check('profile DP wapas + background remove',
+      r.json.user.avatarUrl.startsWith('data:image/') &&
+      r.json.user.coverUrl === '');
+    r = await call('PATCH', '/api/me/profile',
+      { privacy: { locked: true } });
+    check('profile locked on', r.json.user.privacy.locked === true);
+    r = await call('POST', '/api/inbox/user-1',
+      { body: 'hello locked' }, guestAuth2);
+    check('locked profile bina mutual message band', r.status === 403);
+    r = await call('POST', '/api/users/user-1/follow', {}, guestAuth2);
+    check('locked profile follow request gaya, seedha follow nahi',
+      r.json.requested === true && !r.json.following);
+    r = await call('GET', '/api/users/user-1', null, guestAuth2);
+    check('locked profile private bio dusre ko nahi',
+      r.json.bio === '' && r.json.followRequested === true);
+    r = await call('GET', '/api/me/follow-requests');
+    check('follow request list owner ko dikhi',
+      r.json.items.some((x) => x.user.id === 'guest-1'));
+    r = await call('POST', '/api/me/follow-requests/guest-1/reject', {});
+    check('follow request reject', r.json.ok === true);
+    r = await call('POST', '/api/users/user-1/follow', {}, guestAuth2);
+    r = await call('POST', '/api/me/follow-requests/guest-1/accept', {});
+    check('follow request accept', r.json.ok === true);
+    r = await call('GET', '/api/users/user-1', null, guestAuth2);
+    check('accept ke baad bhi mutual bina private band',
+      r.json.bio === '' && r.json.isFollowing === true);
+    r = await call('POST', '/api/users/guest-1/follow', {});
+    r = await call('GET', '/api/users/user-1', null, guestAuth2);
+    check('mutual follow par private dikha, hidden age phir bhi nahi',
+      r.json.bio !== '' && r.json.age === null && r.json.isMutual === true);
+    r = await call('PATCH', '/api/me/profile',
+      { privacy: { locked: false } });
+    r = await call('POST', '/api/users/guest-1/block', {});
+    check('block ho gaya', r.json.ok === true);
+    r = await call('POST', '/api/users/user-1/follow', {}, guestAuth2);
+    check('blocked user follow nahi kar sakta', r.status === 403);
+    r = await call('POST', '/api/inbox/user-1',
+      { body: 'blocked msg' }, guestAuth2);
+    check('blocked user message nahi bhej sakta', r.status === 403);
+    r = await call('POST', '/api/users/guest-1/unblock', {});
+    r = await call('GET', '/api/users/user-1', null, guestAuth2);
+    check('unblock par follow apne aap wapas nahi',
+      r.json.isFollowing === false);
+    r = await call('POST', '/api/inbox/user-1',
+      { body: 'hello unknown' }, guestAuth2);
+    check('public profile message unknown state me gaya',
+      r.status === 201 && r.json.state === 'unknown');
+    r = await call('GET', '/api/inbox');
+    check('inbox me unknown conversation dikhi',
+      r.json.some((x) => x.peerId === 'guest-1' && x.state === 'unknown'));
+    r = await call('POST', '/api/inbox/guest-1/accept', {});
+    check('owner accept par conversation normal',
+      r.json.state === 'accepted');
+    r = await call('POST', '/api/users/guest-1/report',
+      { category: 'Spam', reason: 'spam test' });
+    check('report category ke sath gaya', r.json.ok === true);
+    r = await call('GET', '/api/admin/reports', null, AK);
+    check('report admin panel pahuncha',
+      r.json.some((x) => x.category === 'Spam' &&
+        x.targetId === 'guest-1'));
+    r = await call('GET', '/api/users/guest-1', null, noAuthP);
+    check('badge server se mila gift coin par',
+      ['10K','20K','50K','70K','100K'].includes(r.json.badge) &&
+      !!r.json.badgeColor);
+    r = await call('PATCH', '/api/me/profile',
+      { privacy: { showGifts: false } }, guestAuth2);
+    r = await call('GET', '/api/users/guest-1/received-gifts');
+    check('gift display hide par dusre ko nahi', r.status === 403);
+    r = await call('PATCH', '/api/me/profile',
+      { privacy: { showGifts: true } }, guestAuth2);
+    r = await call('GET', '/api/users/guest-1/received-gifts');
+    check('gift display show par asli count',
+      Array.isArray(r.json) && r.json.length > 0);
+    r = await call('GET', '/api/me');
+    check('profile followers following count server se',
+      typeof r.json.user.followersCount === 'number' &&
+      typeof r.json.user.followingCount === 'number');
+
+    // ---------- Chatroom management tests (2026-12-24) ----------
+    r = await call('POST', '/api/rooms', { name: 'Dusra Room' });
+    check('chatroom ek ID dusra room nahi, wahi room mila',
+      r.json.room.id === roomId);
+    r = await call('POST', `/api/rooms/${roomId}/staff/moderators`,
+      { userId: 'guest-1' }, guestAuth2);
+    check('chatroom moderator sirf owner lagayega', r.status === 403);
+    r = await call('POST', `/api/rooms/${roomId}/staff/moderators`,
+      { userId: 'guest-1' });
+    check('chatroom moderator laga', r.json.moderators.includes('guest-1'));
+    r = await call('PATCH', `/api/rooms/${roomId}/settings`,
+      { name: 'Hacked Room' }, guestAuth2);
+    check('chatroom settings sirf owner badlega', r.status === 403);
+    r = await call('POST', `/api/music/rooms/${roomId}/control`,
+      { action: 'play' }, guestAuth2);
+    check('chatroom music moderator nahi, owner/cohost hi', r.status === 403);
+    r = await call('POST', `/api/rooms/${roomId}/staff/cohosts`,
+      { userId: 'guest-1' });
+    check('chatroom cohost laga moderator se hata',
+      r.json.cohosts.includes('guest-1') &&
+      !r.json.moderators.includes('guest-1'));
+    r = await call('POST', `/api/music/rooms/${roomId}/control`,
+      { action: 'play' }, guestAuth2);
+    check('chatroom music cohost chala sakta', r.status === 200);
+    r = await call('POST', `/api/rooms/${roomId}/staff/cohosts/remove`,
+      { userId: 'guest-1' });
+    check('chatroom cohost hataya', !r.json.cohosts.includes('guest-1'));
+    // Staff mute: khud unmute band.
+    await call('POST', `/api/rooms/${roomId}/seats/3/assign`,
+      { userId: 'guest-1' });
+    await call('POST', `/api/rooms/${roomId}/mute`,
+      { userId: 'guest-1', muted: true });
+    r = await call('POST', `/api/rooms/${roomId}/mute`,
+      { muted: false }, guestAuth2);
+    check('chatroom staff mute khud unmute band', r.status === 403);
+    r = await call('POST', `/api/rooms/${roomId}/mute`,
+      { userId: 'guest-1', muted: false });
+    check('chatroom staff unmute kar sakta', r.status === 200);
+    // Bina seat gift band, coin nahi katega.
+    await call('POST', `/api/rooms/${roomId}/seats/3/remove`, {});
+    const balNoSeat = (await call('GET', '/api/me/wallet')).json.coin;
+    r = await call('POST', '/api/gifts/send', {
+      receiverId: 'guest-1', giftId: 'gift:rose', qty: 1, roomId,
+    });
+    const balAfterNoSeat = (await call('GET', '/api/me/wallet')).json.coin;
+    check('chatroom bina seat gift band coin nahi kata',
+      r.status === 403 && balAfterNoSeat === balNoSeat);
+    // Control team seat par na ho to seat lock (backend).
+    await call('POST', `/api/rooms/${roomId}/join`, {}, guestAuth2);
+    await call('POST', `/api/rooms/${roomId}/leave`, {});
+    r = await call('GET', `/api/rooms/${roomId}/control`, null, guestAuth2);
+    check('chatroom control team na ho seat lock dikha',
+      r.json.seatsLocked === true);
+    r = await call('POST', `/api/rooms/${roomId}/seats/4`, {}, guestAuth2);
+    check('chatroom seat lock par normal user seat nahi lega',
+      r.status === 403);
+    await call('POST', `/api/rooms/${roomId}/join`, {});
+    r = await call('POST', `/api/rooms/${roomId}/seats/4`, {}, guestAuth2);
+    check('chatroom owner wapas aate hi seat khuli', r.status === 200);
+    // Pehla gift aa chuka: room permanent, delete band.
+    r = await call('DELETE', `/api/rooms/${roomId}`);
+    check('chatroom gift ke baad room permanent delete band',
+      r.status === 403);
+    // Ban sirf usi room me, unban sirf owner.
+    r = await call('POST', `/api/rooms/${roomId}/ban`,
+      { userId: 'guest-1', reason: 'test' });
+    check('chatroom room ban laga', r.json.ok === true);
+    r = await call('POST', `/api/rooms/${roomId}/join`, {}, guestAuth2);
+    check('chatroom ban user dobara entry band', r.status === 403);
+    r = await call('POST', `/api/rooms/${roomId}/unban`,
+      { userId: 'guest-1' }, guestAuth2);
+    check('chatroom unban sirf owner karega', r.status === 403);
+    r = await call('POST', `/api/rooms/${roomId}/unban`,
+      { userId: 'guest-1' });
+    check('chatroom owner unban kar sakta', r.json.ok === true);
+    // Bina gift wala room delete ho sakta hai.
+    r = await call('POST', '/api/rooms', { name: 'Guest Room' },
+      guestAuth2);
+    const guestRoomId = r.json.room.id;
+    r = await call('DELETE', `/api/rooms/${guestRoomId}`, null, guestAuth2);
+    check('chatroom bina gift room delete ho gaya', r.json.ok === true);
+    // Coin-Gems-Lucky system (2026-12-24)
+    r = await call('GET', '/api/me/wallet');
+    check('wallet coin+gems+totals+conversion rate',
+      typeof r.json.coin === 'number' && typeof r.json.gems === 'number' &&
+      r.json.conversion.gems === 1000000 &&
+      r.json.conversion.coins === 60000 &&
+      r.json.luckyGiftEnabled === false);
+    const gemsBefore = r.json.gems;
+    const coinBeforeConv = r.json.coin;
+    r = await call('POST', '/api/me/wallet/convert-gems',
+      { gems: 100000 }, { 'Idempotency-Key': 'conv-test-1' });
+    check('gems conversion 100000 gems = 6000 coin',
+      r.json.ok === true && r.json.coinsAdded === 6000 &&
+      r.json.balance.gems === gemsBefore - 100000 &&
+      r.json.balance.coin === coinBeforeConv + 6000);
+    r = await call('POST', '/api/me/wallet/convert-gems',
+      { gems: 100000 }, { 'Idempotency-Key': 'conv-test-1' });
+    check('duplicate conversion dobara coin nahi',
+      r.json.balance.coin === coinBeforeConv + 6000);
+    r = await call('POST', '/api/me/wallet/convert-gems', { gems: 50000 });
+    check('100000 se kam conversion band', r.status === 400);
+    r = await call('POST', '/api/gifts/send', {
+      receiverId: user.id, giftId: 'gift:rose', qty: 1, roomId,
+      lucky: true,
+    });
+    check('lucky probability set nahi to lucky band coin nahi kata',
+      r.status === 403);
+    r = await call('POST', '/api/admin/lucky-gift', {
+      enabled: true,
+      probabilities: { p10: 20, p20: 10, p30: 10, p40: 10, p50: 10,
+        p60: 10, p70: 10, p80: 5, p90: 3, p100: 3,
+        x2: 5, x3: 3, x5: 1 },
+    }, { 'X-Admin-Key': 'test-admin' });
+    check('admin lucky probability set multiplier 9 percent',
+      r.json.ok === true);
+    r = await call('POST', '/api/admin/lucky-gift', {
+      enabled: true,
+      probabilities: { p10: 100, p20: 0, p30: 0, p40: 0, p50: 0,
+        p60: 0, p70: 0, p80: 0, p90: 0, p100: 0,
+        x2: 0, x3: 0, x5: 0 },
+    }, { 'X-Admin-Key': 'test-admin' });
+    check('multiplier 8-10 se bahar probability band', r.status === 400);
+    const coinBeforeLucky = (await call('GET', '/api/me/wallet')).json.coin;
+    r = await call('POST', '/api/gifts/send', {
+      receiverId: user.id, giftId: 'gift:rose', qty: 1, roomId,
+      lucky: true, result: 'x5',
+    });
+    check('client lucky result bhejna band tamper',
+      r.status === 400 &&
+      (await call('GET', '/api/me/wallet')).json.coin === coinBeforeLucky);
+    r = await call('POST', '/api/gifts/send', {
+      receiverId: user.id, giftId: 'gift:rose', qty: 1, roomId,
+      lucky: true,
+    }, { 'Idempotency-Key': 'lucky-test-1' });
+    const luckyBal = r.json.balance.coin;
+    check('self lucky gift server result formula sahi',
+      r.json.lucky === true && !!r.json.luckyResult &&
+      (r.json.luckyResult[0] === 'x'
+        ? r.json.gemsCredit === 0
+        : r.json.gemsCredit === (20000 - r.json.returnedCoins) * 10) &&
+      luckyBal === coinBeforeLucky - 20000 + r.json.returnedCoins);
+    r = await call('POST', '/api/gifts/send', {
+      receiverId: user.id, giftId: 'gift:rose', qty: 1, roomId,
+      lucky: true,
+    }, { 'Idempotency-Key': 'lucky-test-1' });
+    check('duplicate lucky dobara payout nahi',
+      r.json.balance.coin === luckyBal);
+    r = await call('GET', '/api/me/wallet/transactions');
+    check('ledger me SELF_GIFT GEMS_CONVERSION SELF_LUCKY_GIFT record',
+      ['SELF_GIFT', 'GEMS_CONVERSION', 'SELF_LUCKY_GIFT']
+        .every((t) => r.json.items.some((x) => x.type === t &&
+          x.status === 'SUCCESS')));
+    r = await call('POST', '/api/me/wallet/play-purchase',
+      { productId: 'coins_100' });
+    check('play billing abhi active nahi coin nahi mila', r.status === 501);
   } finally {
     child.kill();
     fs.rmSync(DB, { force: true });
