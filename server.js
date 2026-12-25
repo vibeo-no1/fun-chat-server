@@ -1,8 +1,10 @@
 // Fun Chat — naya halka server (purana Vibeo server app se hataya gaya).
 // Bina kisi badi library ke: sirf Node.js ke andar wale hisse.
 // Login sirf Google + Gmail OTP. Guest ka koi server account nahi banta.
-// Data ek JSON file me rehta hai (DB_PATH). Bade scale par database
-// lagega — deploy guide me saaf likha hai, jhootha daava nahi.
+// Pakki database (2026-12-25): DATABASE_URL (Neon Postgres) set ho to
+// poora data wahi rehta hai, redeploy par DP/naam/room nahi udta.
+// DATABASE_URL na ho to purani JSON file (DB_PATH) hi chalegi —
+// Render free par wo har redeploy par reset hoti hai, ye sach hai.
 'use strict';
 const http = require('http');
 const fs = require('fs');
@@ -17,6 +19,11 @@ const PORT = process.env.PORT || 8080;
 const DB_PATH = process.env.DB_PATH ||
   (fs.existsSync('/var/data') ? '/var/data/fun-chat-data.json'
     : path.join(__dirname, 'data.json'));
+// Neon connection line sirf Render Environment me rehti hai,
+// chat/photo/code me kabhi nahi. DATABASE_URL_TEST sirf test ke
+// liye hai (nakli Neon endpoint), asli deploy me kabhi set nahi.
+const DATABASE_URL = process.env.DATABASE_URL || '';
+const DATABASE_URL_TEST = process.env.DATABASE_URL_TEST || '';
 const JWT_SECRET = process.env.JWT_SECRET || '';
 const ADMIN_KEY = process.env.ADMIN_KEY || '';
 // Admin role keys (optional): set karo to Wallet Admin / Moderator
@@ -776,8 +783,13 @@ const JACKPOT_GAMES = ['food_wheel', 'greedy_pro', 'greedy_lion',
   'bounty_racing'];
 const JACKPOT_POOL_KEYS = [...JACKPOT_GAMES, 'legacy'];
 let db;
-function loadDb() {
-  try {
+// sourceData diya jaye (Neon se aaya data) to wahi db banta hai aur
+// neeche wali saari migration usi par chalti hai. Na diya jaye to
+// purani file se uthata hai.
+function loadDb(sourceData) {
+  if (sourceData && typeof sourceData === 'object') {
+    db = sourceData;
+  } else try {
     db = JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
   } catch (_) {
     try {
@@ -1038,6 +1050,8 @@ function loadDb() {
 // Turant, pakka save: pehle debounce tha — server band/redeploy ho
 // jaye to aakhri badlav (DP, naam, coin) file me pahuncha hi nahi
 // tha. Ab har badlav usi pal disk par, backup copy ke sath.
+// DATABASE_URL ho to wahi badlav Neon me bhi jata hai (neeche) —
+// file sirf cache/fallback hai, asli pakki jagah Neon hai.
 let lastBackupAt = 0;
 function saveDb() {
   try {
@@ -1058,7 +1072,179 @@ function saveDb() {
   } catch (e) {
     console.error('Data save nahi hua:', e.message);
   }
+  neonScheduleSave();
 }
+
+// ---------- Pakki database: Neon Postgres (2026-12-25) ----------
+// Koi nayi library nahi: Neon ka SQL-over-HTTP rasta hai —
+// POST https://api.<region>.aws.neon.tech/sql, connection line
+// Neon-Connection-String header me. Poora data ek hi table ki ek
+// hi row me JSON bankar rehta hai (fun_chat_state, id='main').
+// User badhne par table-by-table alag karna hoga, abhi yehi halka
+// aur pakka rasta hai.
+const neonEnabled = () => !!(DATABASE_URL || DATABASE_URL_TEST);
+let neonRev = null;      // Neon row ka revision jo humne dekha hai
+let neonReady = false;   // start par Neon se data milne ke baad hi save
+let neonDirty = false;   // Neon me bhejna baki hai
+let neonSaving = false;  // ek samay par ek hi save chalega
+let neonTimer = null;
+let neonFirstDirtyAt = 0;
+let neonRetryMs = 1000;
+let neonRetryPending = false;
+
+function neonEndpoint() {
+  if (DATABASE_URL_TEST) return DATABASE_URL_TEST;
+  const host = new URL(DATABASE_URL).hostname;
+  const labels = host.split('.');
+  labels[0] = 'api'; // ep-xxxx[-pooler].region... -> api.region...
+  return `https://${labels.join('.')}/sql`;
+}
+async function neonQuery(query, params) {
+  const res = await fetch(neonEndpoint(), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Neon-Connection-String': DATABASE_URL || 'postgresql://test:test@test/test',
+    },
+    body: JSON.stringify({ query, params: params || [] }),
+    signal: AbortSignal.timeout(20000),
+  });
+  const text = await res.text();
+  let body = null;
+  try { body = JSON.parse(text); } catch (_) {}
+  if (!res.ok) {
+    // Connection line kabhi log me nahi — sirf status aur Neon ka
+    // error message (usme password nahi hota).
+    const msg = (body && (body.message || body.error)) || text.slice(0, 200);
+    throw new Error(`Neon HTTP ${res.status}: ${msg}`);
+  }
+  return (body && body.rows) || [];
+}
+// Start par: table banao, row ho to wahi data asli hai. Row na ho
+// to jo data file me hai (purana DP/room) wahi pehli baar Neon me
+// chala jayega — kuch gayab nahi hoga.
+async function neonInit() {
+  await neonQuery(
+    'CREATE TABLE IF NOT EXISTS fun_chat_state (' +
+    'id text PRIMARY KEY, data jsonb NOT NULL, ' +
+    'rev bigint NOT NULL DEFAULT 1, ' +
+    'updated_at timestamptz NOT NULL DEFAULT now())', []);
+  const rows = await neonQuery(
+    "SELECT data, rev FROM fun_chat_state WHERE id = 'main'", []);
+  if (rows.length && rows[0].data) {
+    neonRev = Number(rows[0].rev) || 1;
+    loadDb(rows[0].data);
+    neonReady = true;
+    saveDb(); // file cache taaza + migration ka badlav Neon me bhi
+    console.log('Pakki database (Neon) se data uth gaya, rev', neonRev);
+    return;
+  }
+  const ins = await neonQuery(
+    "INSERT INTO fun_chat_state (id, data) VALUES ('main', $1::jsonb) " +
+    'ON CONFLICT (id) DO NOTHING RETURNING rev',
+    [JSON.stringify(db)]);
+  if (ins.length) {
+    neonRev = Number(ins[0].rev) || 1;
+    neonReady = true;
+    console.log('Pakki database (Neon) me pehli baar data gaya, rev', neonRev);
+    return;
+  }
+  // Beech me dusri copy ne row bana di — wahi asli data hai.
+  const again = await neonQuery(
+    "SELECT data, rev FROM fun_chat_state WHERE id = 'main'", []);
+  if (!again.length || !again[0].data) throw new Error('Neon row nahi mili');
+  neonRev = Number(again[0].rev) || 1;
+  loadDb(again[0].data);
+  neonReady = true;
+  saveDb();
+  console.log('Pakki database (Neon) se data uth gaya, rev', neonRev);
+}
+// Har badlav par turant poora data bhejna Neon ka free compute
+// kha jayega. Isliye badlav jama hote hain: aakhri badlav ke
+// 400ms baad, aur zyada se zyada 3 second ruk kar, ek hi save
+// jata hai. Coin/DP wala badlav bhi isi me aata hai — redeploy
+// ke samay SIGTERM par aakhri save bhejne ki koshish hoti hai.
+function neonScheduleSave() {
+  if (!neonEnabled() || !neonReady) return;
+  if (!neonDirty) neonFirstDirtyAt = Date.now();
+  neonDirty = true;
+  if (neonTimer) clearTimeout(neonTimer);
+  const wait = Math.max(0,
+    Math.min(400, neonFirstDirtyAt + 3000 - Date.now()));
+  neonTimer = setTimeout(() => { neonFlush().catch(() => {}); }, wait);
+  if (neonTimer.unref) neonTimer.unref();
+}
+async function neonFlush() {
+  if (!neonEnabled() || !neonReady || neonSaving || !neonDirty) return;
+  neonSaving = true;
+  neonDirty = false;
+  try {
+    const rows = await neonQuery(
+      "UPDATE fun_chat_state SET data = $1::jsonb, rev = rev + 1, " +
+      "updated_at = now() WHERE id = 'main' AND rev = $2 RETURNING rev",
+      [JSON.stringify(db), neonRev]);
+    if (rows.length) {
+      neonRev = Number(rows[0].rev);
+      neonRetryMs = 1000;
+    } else {
+      // Dusri copy (purana redeploy wala server) aage nikal gayi.
+      // Usko kuchalna nahi hai — Neon wala taaza data hi asli hai.
+      console.error('Neon rev takraav: taaza data wapas utha raha hu');
+      const fresh = await neonQuery(
+        "SELECT data, rev FROM fun_chat_state WHERE id = 'main'", []);
+      if (fresh.length && fresh[0].data) {
+        neonRev = Number(fresh[0].rev) || neonRev;
+        loadDb(fresh[0].data);
+      }
+    }
+  } catch (e) {
+    neonDirty = true;
+    neonRetryPending = true;
+    console.error('Neon save nahi hua, dobara koshish hogi:', e.message);
+    const wait = neonRetryMs;
+    neonRetryMs = Math.min(neonRetryMs * 2, 30000);
+    if (neonTimer) clearTimeout(neonTimer);
+    neonTimer = setTimeout(() => {
+      neonRetryPending = false;
+      neonFlush().catch(() => {});
+    }, wait);
+    if (neonTimer.unref) neonTimer.unref();
+  } finally {
+    neonSaving = false;
+    // Save chalte samay naya badlav aaya ho to turant ek aur save.
+    // Error wali retry apne samay par hi chalegi, jaldi nahi.
+    if (neonDirty && !neonRetryPending) {
+      if (neonTimer) clearTimeout(neonTimer);
+      neonTimer = setTimeout(() => { neonFlush().catch(() => {}); }, 50);
+      if (neonTimer.unref) neonTimer.unref();
+    }
+  }
+}
+// Redeploy/band hone par aakhri badlav Neon tak pahuncha do.
+let neonShuttingDown = false;
+async function neonShutdown(signal) {
+  if (neonShuttingDown) return;
+  neonShuttingDown = true;
+  try {
+    if (neonTimer) clearTimeout(neonTimer);
+    if (neonEnabled() && neonReady) {
+      neonDirty = true;
+      neonRetryPending = false;
+      const deadline = Date.now() + 4000;
+      while ((neonDirty || neonSaving) && Date.now() < deadline) {
+        await neonFlush();
+        if (neonDirty || neonSaving) {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      }
+    }
+  } catch (_) {}
+  console.log(`Server band ho raha hai (${signal}), data save karke.`);
+  process.exit(0);
+}
+process.on('SIGTERM', () => neonShutdown('SIGTERM'));
+process.on('SIGINT', () => neonShutdown('SIGINT'));
+
 loadDb();
 
 const uid = () => crypto.randomUUID();
@@ -3120,8 +3306,13 @@ const server = http.createServer(async (req, res) => {
     // chat_bubbles_premium ke Flower/Love 01..10, CuteAnimal/Fire
     // 01..05 aur audio_emoji_3d ke 50 animated GIF (Love 01..20,
     // Kiss/Angry/Fight 01..10) — koi aur file nahi khulti.
+    // App halki rakhne ke liye gifts_20 (20), gifts_luxury (40),
+    // wallpapers (5), stickers_hindi (110: cricket/funny/gussa/
+    // ladai/love 01..20, indian_festival 01..10), game_logos (11
+    // exact file) aur logos/agency_logo.png bhi sirf exact naam
+    // se khulte hain — traversal/unknown naam 404.
     const frameAsset = pathName.match(
-      /^\/assets\/(vip_frames\/VIP_Frame_(?:0[1-9]|1[0-9]|20)\.png|frames_30\/(?:Flower\/Frame_Flower_(?:0[1-9]|10)|Love\/Frame_Love_(?:0[1-9]|10)|CuteAnimal\/Frame_CuteAnimal_0[1-5]|Fire\/Frame_Fire_0[1-5])\.png|chat_bubbles_premium\/(?:Flower\/Flower_(?:0[1-9]|10)|Love\/Love_(?:0[1-9]|10)|CuteAnimal\/CuteAnimal_0[1-5]|Fire\/Fire_0[1-5])\.png|audio_emoji_3d\/(?:Love\/Love_(?:0[1-9]|1[0-9]|20)|Kiss\/Kiss_(?:0[1-9]|10)|Angry\/Angry_(?:0[1-9]|10)|Fight\/Fight_(?:0[1-9]|10))\.gif|gifts_luxury\/(?:diwali_diya|holi_thali|rakhi|eid_lantern|christmas_tree|pongal_pot|onam_boat|durga_puja|ganesh|lohri|army_helmet|army_tank|fighter_jet|navy_ship|army_medal|parachute_soldier|army_truck|army_helicopter|flag_salute|amar_jawan|red_saree|lehenga_choli|evening_gown|salwar_suit|bridal_dress|cocktail_dress|anarkali_dress|party_frock|silk_saree|princess_gown|pink_rose_teddy|princess_teddy|royal_teddy|angel_teddy|balloon_teddy|couple_ring|heart_lock|couple_heart|couple_mugs|wedding_couple)\.png|level_icons\/level_(?:00[1-9]|0[1-9][0-9]|100)\.png|badge_logos\/(?:best-chit-chat-host|best-gaming-host|best-gamer|best-user|best-host|room-owner|official|agency-owner)\.png|relation_assets\/(?:cp-popup|cp-profile|best-friend-popup|best-friend-profile)\.webp|wallpapers\/free_wallpaper_[1-5]\.webp|gifts_lucky\/(?:normal-lucky-clover-coin|normal-lucky-dice|normal-lucky-horseshoe|normal-lucky-red-envelope|normal-fortune-cat|normal-golden-lucky-egg|normal-treasure-chest|normal-magic-lamp|normal-lucky-star-wand|normal-jade-coin-charm|luxury-golden-dragon-pearl|luxury-golden-phoenix|luxury-royal-peacock|luxury-golden-lion-king|luxury-golden-elephant|luxury-crystal-castle|luxury-luxury-yacht|luxury-luxury-sports-car|luxury-private-jet|luxury-diamond-crown|luxury-ruby-necklace|luxury-emerald-ring|luxury-golden-trophy|luxury-money-tree|luxury-crystal-palace|luxury-rainbow-unicorn|luxury-golden-rocket|luxury-diamond-watch|luxury-champagne-tower|luxury-golden-lucky-key)\.png|gifts_20\/(?:rose|heart|crown|car|rocket|castle|diamond|perfume|watch|handbag|ring|necklace|sunglasses|champagne|gift_box|lipstick|heel|wallet|key|suitcase)\.png)$/);
+      /^\/assets\/(vip_frames\/VIP_Frame_(?:0[1-9]|1[0-9]|20)\.png|frames_30\/(?:Flower\/Frame_Flower_(?:0[1-9]|10)|Love\/Frame_Love_(?:0[1-9]|10)|CuteAnimal\/Frame_CuteAnimal_0[1-5]|Fire\/Frame_Fire_0[1-5])\.png|chat_bubbles_premium\/(?:Flower\/Flower_(?:0[1-9]|10)|Love\/Love_(?:0[1-9]|10)|CuteAnimal\/CuteAnimal_0[1-5]|Fire\/Fire_0[1-5])\.png|audio_emoji_3d\/(?:Love\/Love_(?:0[1-9]|1[0-9]|20)|Kiss\/Kiss_(?:0[1-9]|10)|Angry\/Angry_(?:0[1-9]|10)|Fight\/Fight_(?:0[1-9]|10))\.gif|gifts_luxury\/(?:diwali_diya|holi_thali|rakhi|eid_lantern|christmas_tree|pongal_pot|onam_boat|durga_puja|ganesh|lohri|army_helmet|army_tank|fighter_jet|navy_ship|army_medal|parachute_soldier|army_truck|army_helicopter|flag_salute|amar_jawan|red_saree|lehenga_choli|evening_gown|salwar_suit|bridal_dress|cocktail_dress|anarkali_dress|party_frock|silk_saree|princess_gown|pink_rose_teddy|princess_teddy|royal_teddy|angel_teddy|balloon_teddy|couple_ring|heart_lock|couple_heart|couple_mugs|wedding_couple)\.png|level_icons\/level_(?:00[1-9]|0[1-9][0-9]|100)\.png|badge_logos\/(?:best-chit-chat-host|best-gaming-host|best-gamer|best-user|best-host|room-owner|official|agency-owner)\.png|relation_assets\/(?:cp-popup|cp-profile|best-friend-popup|best-friend-profile)\.webp|wallpapers\/free_wallpaper_[1-5]\.webp|gifts_lucky\/(?:normal-lucky-clover-coin|normal-lucky-dice|normal-lucky-horseshoe|normal-lucky-red-envelope|normal-fortune-cat|normal-golden-lucky-egg|normal-treasure-chest|normal-magic-lamp|normal-lucky-star-wand|normal-jade-coin-charm|luxury-golden-dragon-pearl|luxury-golden-phoenix|luxury-royal-peacock|luxury-golden-lion-king|luxury-golden-elephant|luxury-crystal-castle|luxury-luxury-yacht|luxury-luxury-sports-car|luxury-private-jet|luxury-diamond-crown|luxury-ruby-necklace|luxury-emerald-ring|luxury-golden-trophy|luxury-money-tree|luxury-crystal-palace|luxury-rainbow-unicorn|luxury-golden-rocket|luxury-diamond-watch|luxury-champagne-tower|luxury-golden-lucky-key)\.png|gifts_20\/(?:rose|heart|crown|car|rocket|castle|diamond|perfume|watch|handbag|ring|necklace|sunglasses|champagne|gift_box|lipstick|heel|wallet|key|suitcase)\.png|stickers_hindi\/(?:cricket\/cricket_(?:0[1-9]|1[0-9]|20)|funny\/funny_(?:0[1-9]|1[0-9]|20)|gussa\/gussa_(?:0[1-9]|1[0-9]|20)|ladai\/ladai_(?:0[1-9]|1[0-9]|20)|love\/love_(?:0[1-9]|1[0-9]|20)|indian_festival\/indian_festival_(?:0[1-9]|10))\.webp|game_logos\/(?:bounty_racing\.webp|food_wheel\.webp|food_wheel_name\.png|fun_chat_racing_name\.png|grady_lion_name\.png|grady_pro_name\.png|greedy_lion\.webp|greedy_pro\.webp|jackpot_coin\.webp|jackpot_logo\.webp|jackpot_wheel\.webp)|logos\/agency_logo\.png)$/);
     if (frameAsset && method === 'GET') {
       const file = path.join(__dirname, ...frameAsset[1].split('/'));
       try {
@@ -3130,9 +3321,14 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(200, {
           'Content-Type': isGif ? 'image/gif'
             : frameAsset[1].endsWith('.webp') ? 'image/webp' : 'image/png',
-          // Audio Emoji GIF badalte nahi — 7 din cache, dobara
-          // khulne par turant dikhenge.
-          'Cache-Control': frameAsset[1].startsWith('level_icons/') || frameAsset[1].startsWith('badge_logos/') || frameAsset[1].startsWith('relation_assets/')
+          // Server wali photo badalti nahi — gifts/wallpaper/
+          // sticker/game logo/agency logo par 1 saal immutable
+          // cache, app dobara download nahi karegi. Audio Emoji
+          // GIF 7 din, baki 1 din.
+          'Cache-Control': ['level_icons/', 'badge_logos/',
+            'relation_assets/', 'gifts_20/', 'gifts_luxury/',
+            'wallpapers/', 'stickers_hindi/', 'game_logos/',
+            'logos/'].some((p) => frameAsset[1].startsWith(p))
             ? 'public, max-age=31536000, immutable'
             : isGif ? 'public, max-age=604800' : 'public, max-age=86400',
           'Access-Control-Allow-Origin': CORS_ORIGIN,
@@ -6794,9 +6990,44 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`Fun Chat server chal raha hai port ${PORT} par`);
-});
+// DATABASE_URL ho to pehle Neon se asli data uthao, tabhi server
+// kholo. Neon na mile to purane/file data se chalna khatarnak hai:
+// naya badlav Neon wale asli data ko kuchal sakta hai. Isliye kuch
+// baar koshish karke server band ho jata hai, Render khud dobara
+// chalayega. DATABASE_URL galat dala ho to Render Logs me saaf
+// dikhega — sahi karke redeploy karna hoga, data Neon me surakshit
+// rahega.
+async function startServer() {
+  if (neonEnabled()) {
+    let lastErr = null;
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      try {
+        await neonInit();
+        lastErr = null;
+        break;
+      } catch (e) {
+        lastErr = e;
+        console.error(
+          `Neon database nahi mili (koshish ${attempt}/5):`, e.message);
+        if (attempt < 5) {
+          await new Promise((r) => setTimeout(r, attempt * 2000));
+        }
+      }
+    }
+    if (lastErr) {
+      console.error('DATABASE_URL check karo (Render Environment). ' +
+        'Data bachane ke liye server band ho raha hai.');
+      process.exit(1);
+    }
+  } else {
+    console.log('DATABASE_URL nahi hai — data file me hai, ' +
+      'redeploy par ud sakta hai.');
+  }
+  server.listen(PORT, () => {
+    console.log(`Fun Chat server chal raha hai port ${PORT} par`);
+  });
+}
+startServer();
 // Jackpot interval draw: har minute check, lekin sirf tab jab
 // legalApproved + enabled dono ON hon (band ho to kuch nahi).
 const jackpotTimer = setInterval(() => {
