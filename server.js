@@ -369,6 +369,20 @@ function seedContent() {
       metadata: { pack: 'entry_effect_10', category: 'entry_effect' },
     });
   }
+  // 5 Free Wallpaper (fix 2026-12-25): Store WALLPAPER tab
+  // kind='wallpaper' mangta hai, par server catalog me ek bhi
+  // wallpaper seed nahi tha — isliye image show nahi hoti thi.
+  // Photo server ke wallpapers/ folder me hai (app wali 5 free
+  // wallpaper hi), keemat Free, Admin baad me badal sakta hai.
+  for (let i = 1; i <= 5; i++) {
+    items.push({
+      id: `wallpaper:wallpapers/free_wallpaper_${i}`,
+      kind: 'wallpaper', name: `Wallpaper ${i}`,
+      asset_key: `wallpapers/free_wallpaper_${i}.webp`,
+      price_coin: 0, price_diamond: 0, status: 'published',
+      metadata: { pack: 'wallpaper_free_5', category: 'free_wallpaper' },
+    });
+  }
   return items;
 }
 
@@ -903,6 +917,25 @@ function loadDb() {
       }
     }
     db.entryEffectsPublishedV1 = true;
+    saveDb();
+  }
+  // 5 Free Wallpaper (fix 2026-12-25): purane data par bhi ek
+  // baar Published jud jayein, taaki Store WALLPAPER tab me
+  // image dikhe. Ek baar ki migration — baad me Admin
+  // Draft/Disabled kare ya keemat badle to restart par wapas
+  // nahi hoga.
+  if (!db.wallpaperFree5PublishedV1) {
+    for (const seed of seedContent().filter(
+      (c) => c.metadata && c.metadata.pack === 'wallpaper_free_5')) {
+      const item = db.content.find((c) => c.id === seed.id);
+      if (!item) db.content.push(seed);
+      else {
+        item.kind = seed.kind; item.name = seed.name;
+        item.asset_key = seed.asset_key; item.metadata = seed.metadata;
+        if (item.status !== 'disabled') item.status = 'published';
+      }
+    }
+    db.wallpaperFree5PublishedV1 = true;
     saveDb();
   }
   // 20 naye gift (user 2026-12-24): purane gift poori tarah hata
@@ -2348,6 +2381,13 @@ function normalizeTreasure(room) {
   t.filledCoin = Math.max(0, parseInt(t.filledCoin, 10) || 0);
   t.bursts = Array.isArray(t.bursts) ? t.bursts : [];
   t.fillCost = treasureTarget(t.currentBox);
+  // Free Rewards me asli photo dikhe aur wahi bahar mile
+  // (user 2026-12-25): agle box ka reward set pehle se pakka
+  // rakha hai — preview me wahi 2 Frame + 3 Chat Bubble ki
+  // photo dikhegi, claim par wahi item milega, icon nahi.
+  if (!treasureRewardSetValid(t.nextRewardItems)) {
+    t.nextRewardItems = treasureMakeRewardSet();
+  }
   // Purane hisaab se bhara coin naye target se zyada ho gaya ho
   // to box bhar kar claim ke liye khul jayega, coin gayab nahi hoga.
   while (t.filledCoin >= t.fillCost) {
@@ -2355,39 +2395,118 @@ function normalizeTreasure(room) {
     t.bursts.push({
       burstId: uid(), boxNo: t.currentBox, roomId: room.id,
       claimedBy: [], claims: [], openedAt: now(),
+      rewardItems: t.nextRewardItems,
     });
+    t.nextRewardItems = treasureMakeRewardSet();
     t.currentBox = (t.currentBox % 10) + 1;
     t.fillCost = treasureTarget(t.currentBox);
   }
   return t;
 }
 // Treasure burst ki saaf jaankari: kis kis ko kya mila (popup).
-function burstInfo(b) {
+const TREASURE_MAX_CLAIMERS = 10;
+function burstInfo(req, b) {
+  const claims = (b.claims || []).map((c) => ({
+    userId: c.userId, name: c.name, avatarUrl: c.avatarUrl || '',
+    coin: c.coin || treasureTarget(b.boxNo),
+    itemName: c.itemName || '',
+    itemKind: c.itemKind || '',
+    items: Array.isArray(c.items) ? c.items : [],
+  }));
   return {
     burstId: b.burstId, boxNo: b.boxNo, openedAt: b.openedAt || '',
-    claims: (b.claims || []).map((c) => ({
-      userId: c.userId, name: c.name, avatarUrl: c.avatarUrl || '',
-      coin: c.coin || 1000, itemName: c.itemName || '',
-      itemKind: c.itemKind || '',
-    })),
+    rewardCoin: treasureTarget(b.boxNo),
+    maxClaimers: TREASURE_MAX_CLAIMERS,
+    claimsLeft: Math.max(0, TREASURE_MAX_CLAIMERS - claims.length),
+    rewardItems: treasureRewardRows(req, b.rewardItems),
+    claims,
   };
 }
-function treasureInfo(room, meId) {
+// Treasure reward (user 2026-12-25): har box me alag style ke
+// random 2 Frame + 3 Chat Bubble free. Style = category
+// (Flower/Fire/Love/CuteAnimal/VIP), ek style se ek hi item.
+// Set box khulne se pehle pakka hota hai taaki Free Rewards
+// me dikhi asli photo wale item hi claim par milein.
+function treasureRandomItems(kind, count) {
+  const pool = (db.content || []).filter((c) =>
+    c.kind === kind && c.status === 'published');
+  const shuffled = [...pool];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(i + 1);
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  const picked = [];
+  const usedStyles = new Set();
+  const styleOf = (c) =>
+    String((c.metadata && c.metadata.category) || c.id);
+  for (const pass of [0, 1]) {
+    for (const c of shuffled) {
+      if (picked.length >= count) break;
+      if (picked.some((x) => x.id === c.id)) continue;
+      if (pass < 1 && usedStyles.has(styleOf(c))) continue;
+      picked.push(c);
+      usedStyles.add(styleOf(c));
+    }
+    if (picked.length >= count) break;
+  }
+  return picked;
+}
+function treasureMakeRewardSet() {
+  return [
+    ...treasureRandomItems('frame', 2),
+    ...treasureRandomItems('chat_bubble', 3),
+  ].map((c) => c.id);
+}
+function treasureRewardSetValid(ids) {
+  if (!Array.isArray(ids) || ids.length !== 5) return false;
+  const items = ids.map((id) =>
+    (db.content || []).find((c) => c.id === id &&
+      c.status === 'published'));
+  return items.every(Boolean) &&
+    items.filter((c) => c.kind === 'frame').length === 2 &&
+    items.filter((c) => c.kind === 'chat_bubble').length === 3 &&
+    new Set(ids).size === 5;
+}
+function treasureRewardRows(req, ids) {
+  if (!Array.isArray(ids)) return [];
+  return ids.map((id) => {
+    const c = (db.content || []).find((x) => x.id === id);
+    if (!c) return null;
+    return {
+      itemId: c.id, id: c.id, name: c.name, kind: c.kind,
+      style: String((c.metadata && c.metadata.category) || ''),
+      category: String((c.metadata && c.metadata.category) || ''),
+      asset_key: c.asset_key || '',
+      assetUrl: req ? contentAssetUrl(req, c) : '',
+      asset_url: req ? contentAssetUrl(req, c) : '',
+      metadata: c.metadata || {},
+    };
+  }).filter(Boolean);
+}
+function treasureInfo(req, room, meId) {
   const t = room.treasure;
   const last = t.bursts.length ? t.bursts[t.bursts.length - 1] : null;
   return {
     currentBox: t.currentBox, filledCoin: t.filledCoin,
     fillCost: t.fillCost,
+    // Agle box ke pakke reward ki asli photo — Free Rewards
+    // me yahi dikhega, claim par yahi milega.
+    rewardItems: treasureRewardRows(req, t.nextRewardItems),
     pendingBursts: t.bursts
-      .filter((b) => !(b.claimedBy || []).includes(meId))
-      .map((b) => ({ burstId: b.burstId, boxNo: b.boxNo })),
-    lastBurst: last ? burstInfo(last) : null,
+      .filter((b) => !(b.claimedBy || []).includes(meId) &&
+        (b.claimedBy || []).length < TREASURE_MAX_CLAIMERS)
+      .map((b) => ({
+        burstId: b.burstId, boxNo: b.boxNo,
+        rewardCoin: treasureTarget(b.boxNo),
+        claimsLeft: TREASURE_MAX_CLAIMERS - (b.claimedBy || []).length,
+      })),
+    lastBurst: last ? burstInfo(req, last) : null,
     // Popup ke liye: jin burst par claim hua hai wo pehle,
     // fir aakhri burst — kis kis ko kya mila hamesha dikhe.
     recentBursts: [
       ...t.bursts.filter((b) => (b.claims || []).length).slice(-4),
       ...(last && !(last.claims || []).length ? [last] : []),
-    ].map(burstInfo),
+    ].map((b) => burstInfo(req, b)),
   };
 }
 // Broad Level (user 2026-12-25): user level jaisa hisaab, broad
@@ -3002,7 +3121,7 @@ const server = http.createServer(async (req, res) => {
     // 01..05 aur audio_emoji_3d ke 50 animated GIF (Love 01..20,
     // Kiss/Angry/Fight 01..10) — koi aur file nahi khulti.
     const frameAsset = pathName.match(
-      /^\/assets\/(vip_frames\/VIP_Frame_(?:0[1-9]|1[0-9]|20)\.png|frames_30\/(?:Flower\/Frame_Flower_(?:0[1-9]|10)|Love\/Frame_Love_(?:0[1-9]|10)|CuteAnimal\/Frame_CuteAnimal_0[1-5]|Fire\/Frame_Fire_0[1-5])\.png|chat_bubbles_premium\/(?:Flower\/Flower_(?:0[1-9]|10)|Love\/Love_(?:0[1-9]|10)|CuteAnimal\/CuteAnimal_0[1-5]|Fire\/Fire_0[1-5])\.png|audio_emoji_3d\/(?:Love\/Love_(?:0[1-9]|1[0-9]|20)|Kiss\/Kiss_(?:0[1-9]|10)|Angry\/Angry_(?:0[1-9]|10)|Fight\/Fight_(?:0[1-9]|10))\.gif|gifts_luxury\/(?:diwali_diya|holi_thali|rakhi|eid_lantern|christmas_tree|pongal_pot|onam_boat|durga_puja|ganesh|lohri|army_helmet|army_tank|fighter_jet|navy_ship|army_medal|parachute_soldier|army_truck|army_helicopter|flag_salute|amar_jawan|red_saree|lehenga_choli|evening_gown|salwar_suit|bridal_dress|cocktail_dress|anarkali_dress|party_frock|silk_saree|princess_gown|pink_rose_teddy|princess_teddy|royal_teddy|angel_teddy|balloon_teddy|couple_ring|heart_lock|couple_heart|couple_mugs|wedding_couple)\.png|level_icons\/level_(?:00[1-9]|0[1-9][0-9]|100)\.png|badge_logos\/(?:best-chit-chat-host|best-gaming-host|best-gamer|best-user|best-host|room-owner|official|agency-owner)\.png|relation_assets\/(?:cp-popup|cp-profile|best-friend-popup|best-friend-profile)\.webp|gifts_lucky\/(?:normal-lucky-clover-coin|normal-lucky-dice|normal-lucky-horseshoe|normal-lucky-red-envelope|normal-fortune-cat|normal-golden-lucky-egg|normal-treasure-chest|normal-magic-lamp|normal-lucky-star-wand|normal-jade-coin-charm|luxury-golden-dragon-pearl|luxury-golden-phoenix|luxury-royal-peacock|luxury-golden-lion-king|luxury-golden-elephant|luxury-crystal-castle|luxury-luxury-yacht|luxury-luxury-sports-car|luxury-private-jet|luxury-diamond-crown|luxury-ruby-necklace|luxury-emerald-ring|luxury-golden-trophy|luxury-money-tree|luxury-crystal-palace|luxury-rainbow-unicorn|luxury-golden-rocket|luxury-diamond-watch|luxury-champagne-tower|luxury-golden-lucky-key)\.png|gifts_20\/(?:rose|heart|crown|car|rocket|castle|diamond|perfume|watch|handbag|ring|necklace|sunglasses|champagne|gift_box|lipstick|heel|wallet|key|suitcase)\.png)$/);
+      /^\/assets\/(vip_frames\/VIP_Frame_(?:0[1-9]|1[0-9]|20)\.png|frames_30\/(?:Flower\/Frame_Flower_(?:0[1-9]|10)|Love\/Frame_Love_(?:0[1-9]|10)|CuteAnimal\/Frame_CuteAnimal_0[1-5]|Fire\/Frame_Fire_0[1-5])\.png|chat_bubbles_premium\/(?:Flower\/Flower_(?:0[1-9]|10)|Love\/Love_(?:0[1-9]|10)|CuteAnimal\/CuteAnimal_0[1-5]|Fire\/Fire_0[1-5])\.png|audio_emoji_3d\/(?:Love\/Love_(?:0[1-9]|1[0-9]|20)|Kiss\/Kiss_(?:0[1-9]|10)|Angry\/Angry_(?:0[1-9]|10)|Fight\/Fight_(?:0[1-9]|10))\.gif|gifts_luxury\/(?:diwali_diya|holi_thali|rakhi|eid_lantern|christmas_tree|pongal_pot|onam_boat|durga_puja|ganesh|lohri|army_helmet|army_tank|fighter_jet|navy_ship|army_medal|parachute_soldier|army_truck|army_helicopter|flag_salute|amar_jawan|red_saree|lehenga_choli|evening_gown|salwar_suit|bridal_dress|cocktail_dress|anarkali_dress|party_frock|silk_saree|princess_gown|pink_rose_teddy|princess_teddy|royal_teddy|angel_teddy|balloon_teddy|couple_ring|heart_lock|couple_heart|couple_mugs|wedding_couple)\.png|level_icons\/level_(?:00[1-9]|0[1-9][0-9]|100)\.png|badge_logos\/(?:best-chit-chat-host|best-gaming-host|best-gamer|best-user|best-host|room-owner|official|agency-owner)\.png|relation_assets\/(?:cp-popup|cp-profile|best-friend-popup|best-friend-profile)\.webp|wallpapers\/free_wallpaper_[1-5]\.webp|gifts_lucky\/(?:normal-lucky-clover-coin|normal-lucky-dice|normal-lucky-horseshoe|normal-lucky-red-envelope|normal-fortune-cat|normal-golden-lucky-egg|normal-treasure-chest|normal-magic-lamp|normal-lucky-star-wand|normal-jade-coin-charm|luxury-golden-dragon-pearl|luxury-golden-phoenix|luxury-royal-peacock|luxury-golden-lion-king|luxury-golden-elephant|luxury-crystal-castle|luxury-luxury-yacht|luxury-luxury-sports-car|luxury-private-jet|luxury-diamond-crown|luxury-ruby-necklace|luxury-emerald-ring|luxury-golden-trophy|luxury-money-tree|luxury-crystal-palace|luxury-rainbow-unicorn|luxury-golden-rocket|luxury-diamond-watch|luxury-champagne-tower|luxury-golden-lucky-key)\.png|gifts_20\/(?:rose|heart|crown|car|rocket|castle|diamond|perfume|watch|handbag|ring|necklace|sunglasses|champagne|gift_box|lipstick|heel|wallet|key|suitcase)\.png)$/);
     if (frameAsset && method === 'GET') {
       const file = path.join(__dirname, ...frameAsset[1].split('/'));
       try {
@@ -3821,7 +3940,9 @@ const server = http.createServer(async (req, res) => {
             burstId: uid(), boxNo: room.treasure.currentBox,
             roomId: room.id, claimedBy: [], claims: [],
             openedAt: now(),
+            rewardItems: room.treasure.nextRewardItems,
           };
+          room.treasure.nextRewardItems = treasureMakeRewardSet();
           room.treasure.bursts.push(openedBurst);
           treasureOpened.push({
             burstId: openedBurst.burstId, boxNo: openedBurst.boxNo,
@@ -4288,7 +4409,7 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { configured: true, ...mintVoiceToken(room, me) });
       }
       if (sub === '/treasure' && method === 'GET') {
-        return send(res, 200, treasureInfo(room, me.id));
+        return send(res, 200, treasureInfo(req, room, me.id));
       }
       // Speed (user: app slow): seat + comment + battle + treasure
       // ek hi call me — pehle har second 2-3 alag call jati thi.
@@ -4313,7 +4434,7 @@ const server = http.createServer(async (req, res) => {
             };
           }),
           battle: battleForRoom(room),
-          treasure: treasureInfo(room, me.id),
+          treasure: treasureInfo(req, room, me.id),
         });
       }
       if (sub === '/broad-level' && method === 'GET') {
@@ -4430,41 +4551,54 @@ const server = http.createServer(async (req, res) => {
           if (burst.claimedBy.includes(me.id)) {
             return send(res, 200, { ok: true, alreadyClaimed: true, balance: balance(me) });
           }
-          burst.claimedBy.push(me.id);
-          changeCoin(me, 1000, 'reward', 'Treasure box');
-          // Treasure Gift free reward: app ke sabse saste FRAME /
-          // Chat Bubble me se jo abhi tak nahi mila, wahi free
-          // inventory me jayega (box number se baari-baari).
-          me.inventory = me.inventory || [];
-          const wantKind = burst.boxNo % 2 === 1 ? 'frame' : 'chat_bubble';
-          const freeItem = db.content
-            .filter((c) => c.kind === wantKind && c.status === 'published' &&
-              !me.inventory.some((i) => i.itemId === c.id))
-            .sort((a, b) => (a.price_coin || 0) - (b.price_coin || 0))[0] ||
-            db.content
-              .filter((c) => (c.kind === 'frame' || c.kind === 'chat_bubble') &&
-                c.status === 'published' &&
-                !me.inventory.some((i) => i.itemId === c.id))
-              .sort((a, b) => (a.price_coin || 0) - (b.price_coin || 0))[0];
-          if (freeItem) {
-            me.inventory.push({ itemId: freeItem.id, kind: freeItem.kind, at: now() });
+          // Ye sab chiz sirf 10 user ko milegi (user 2026-12-25):
+          // 11ve user ko claim nahi milega.
+          if (burst.claimedBy.length >= TREASURE_MAX_CLAIMERS) {
+            return err(res, 409,
+              'Treasure reward already given to 10 users.');
           }
+          burst.claimedBy.push(me.id);
+          // Coin jitne box me ho wo: Box 1 = 10,000 ... Box 10 =
+          // 100,000, har claim karne wale 10 user ko pura.
+          const rewardCoin = treasureTarget(burst.boxNo);
+          changeCoin(me, rewardCoin, 'reward', 'Treasure box');
+          // Alag style ke random 2 Frame + 3 Chat Bubble free —
+          // wahi set jo Free Rewards me photo ke sath dikha tha,
+          // sab 10 user ko wahi milega.
+          me.inventory = me.inventory || [];
+          if (!treasureRewardSetValid(burst.rewardItems)) {
+            burst.rewardItems = treasureMakeRewardSet();
+          }
+          const rewardItems = burst.rewardItems.map((id) =>
+            db.content.find((c) => c.id === id)).filter(Boolean);
+          for (const item of rewardItems) {
+            if (!me.inventory.some((i) => i.itemId === item.id)) {
+              me.inventory.push({
+                itemId: item.id, kind: item.kind, at: now(),
+              });
+            }
+          }
+          const itemRows = treasureRewardRows(req, burst.rewardItems);
           // Kis kis ko kya mila — sab ko popup me dikhega.
           burst.claims = burst.claims || [];
           burst.claims.push({
             userId: me.id, name: me.name, avatarUrl: me.avatarUrl || '',
-            coin: 1000,
-            itemName: freeItem ? freeItem.name : '',
-            itemKind: freeItem ? freeItem.kind : '',
+            coin: rewardCoin,
+            itemName: itemRows.map((i) => i.name).join(' + '),
+            itemKind: 'treasure_reward',
+            items: itemRows,
             at: now(),
           });
           saveDb();
           return send(res, 200, {
-            ok: true, coin: 1000, balance: balance(me),
-            rewardItemId: freeItem ? freeItem.id : '',
-            rewardItemKind: freeItem ? freeItem.kind : '',
-            rewardItemName: freeItem ? freeItem.name : '',
-            burst: burstInfo(burst),
+            ok: true, coin: rewardCoin, balance: balance(me),
+            rewardItems: itemRows,
+            rewardItemId: itemRows.length ? itemRows[0].itemId : '',
+            rewardItemKind: itemRows.length ? itemRows[0].kind : '',
+            rewardItemName: itemRows.map((i) => i.name).join(' + '),
+            claimsLeft: Math.max(0,
+              TREASURE_MAX_CLAIMERS - burst.claimedBy.length),
+            burst: burstInfo(req, burst),
           });
         }
       }
