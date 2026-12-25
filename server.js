@@ -183,6 +183,49 @@ const LUXURY_GIFTS = [
 }));
 GIFTS.push(...LUXURY_GIFTS);
 
+// Lucky Gift 30 (user 2026-12-25): chote 10 ki keemat
+// 1,000 se 10,000 Coin, luxury 20 ki keemat 20,000 se
+// 100,000 Coin. Photo server ke gifts_lucky/ folder se load
+// hogi (app me bundle nahi). Probability owner ne abhi nahi
+// di, isliye Lucky bhejna BAND rahega (neeche send guard) —
+// catalog/price/photo taiyaar hai, coin nahi katega.
+const LUCKY_GIFTS = [
+  ['lucky_clover_coin', 'Lucky Clover Coin', 'normal-lucky-clover-coin', 1000, 'lucky_normal'],
+  ['lucky_dice', 'Lucky Dice', 'normal-lucky-dice', 2000, 'lucky_normal'],
+  ['lucky_horseshoe', 'Lucky Horseshoe', 'normal-lucky-horseshoe', 3000, 'lucky_normal'],
+  ['lucky_red_envelope', 'Lucky Red Envelope', 'normal-lucky-red-envelope', 4000, 'lucky_normal'],
+  ['fortune_cat', 'Fortune Cat', 'normal-fortune-cat', 5000, 'lucky_normal'],
+  ['golden_lucky_egg', 'Golden Lucky Egg', 'normal-golden-lucky-egg', 6000, 'lucky_normal'],
+  ['treasure_chest', 'Treasure Chest', 'normal-treasure-chest', 7000, 'lucky_normal'],
+  ['magic_lamp', 'Magic Lamp', 'normal-magic-lamp', 8000, 'lucky_normal'],
+  ['lucky_star_wand', 'Lucky Star Wand', 'normal-lucky-star-wand', 9000, 'lucky_normal'],
+  ['jade_coin_charm', 'Jade Coin Charm', 'normal-jade-coin-charm', 10000, 'lucky_normal'],
+  ['golden_dragon_pearl', 'Golden Dragon Pearl', 'luxury-golden-dragon-pearl', 20000, 'lucky_luxury'],
+  ['golden_phoenix', 'Golden Phoenix', 'luxury-golden-phoenix', 22000, 'lucky_luxury'],
+  ['royal_peacock', 'Royal Peacock', 'luxury-royal-peacock', 24000, 'lucky_luxury'],
+  ['golden_lion_king', 'Golden Lion King', 'luxury-golden-lion-king', 26000, 'lucky_luxury'],
+  ['golden_elephant', 'Golden Elephant', 'luxury-golden-elephant', 28000, 'lucky_luxury'],
+  ['crystal_castle', 'Crystal Castle', 'luxury-crystal-castle', 30000, 'lucky_luxury'],
+  ['luxury_yacht', 'Luxury Yacht', 'luxury-luxury-yacht', 35000, 'lucky_luxury'],
+  ['luxury_sports_car', 'Luxury Sports Car', 'luxury-luxury-sports-car', 40000, 'lucky_luxury'],
+  ['private_jet', 'Private Jet', 'luxury-private-jet', 45000, 'lucky_luxury'],
+  ['diamond_crown', 'Diamond Crown', 'luxury-diamond-crown', 50000, 'lucky_luxury'],
+  ['ruby_necklace', 'Ruby Necklace', 'luxury-ruby-necklace', 55000, 'lucky_luxury'],
+  ['emerald_ring', 'Emerald Ring', 'luxury-emerald-ring', 60000, 'lucky_luxury'],
+  ['golden_trophy', 'Golden Trophy', 'luxury-golden-trophy', 65000, 'lucky_luxury'],
+  ['money_tree', 'Money Tree', 'luxury-money-tree', 70000, 'lucky_luxury'],
+  ['crystal_palace', 'Crystal Palace', 'luxury-crystal-palace', 75000, 'lucky_luxury'],
+  ['rainbow_unicorn', 'Rainbow Unicorn', 'luxury-rainbow-unicorn', 80000, 'lucky_luxury'],
+  ['golden_rocket', 'Golden Rocket', 'luxury-golden-rocket', 85000, 'lucky_luxury'],
+  ['diamond_watch', 'Diamond Watch', 'luxury-diamond-watch', 90000, 'lucky_luxury'],
+  ['champagne_tower', 'Champagne Tower', 'luxury-champagne-tower', 95000, 'lucky_luxury'],
+  ['golden_lucky_key', 'Golden Lucky Key', 'luxury-golden-lucky-key', 100000, 'lucky_luxury'],
+].map(([id, name, file, coin, category]) => ({
+  id: `gift:${id}`, name, priceCoin: coin, priceDiamond: coin / 2,
+  category, assetUrl: `gifts_lucky/${file}.png`, enabled: true,
+}));
+GIFTS.push(...LUCKY_GIFTS);
+
 function seedContent() {
   const items = [];
   for (let i = 1; i <= 20; i++) {
@@ -326,6 +369,37 @@ const FOOD_COMBOS = [
   { id: 'salad', name: 'Salad', mult: 1.25, type: 'veg' },
   { id: 'pizza', name: 'Pizza', mult: 4.37, type: 'meat' },
 ];
+
+// Game Records table + result DP: chaaro game ek hi asli record.
+// Sirf settle hue round aayenge — spinning round ka result
+// records/winners me pehle nahi dikhega.
+function gameRecords(settled, cycle, slot, phase, outcomeFn) {
+  // Aakhri 15 round, har round ek line: result item, us round
+  // ka sabse bada winner (DP+naam), uski jeet coin. Chal raha
+  // spinning round nahi aayega — result pehle nahi dikhega.
+  const lastSlot = phase === 'result' ? slot : slot - 1;
+  return Array.from({ length: 15 }, (_, i) => {
+    const round = lastSlot - i;
+    const top = roundWinners(settled, round)[0] || null;
+    return { round, winner: outcomeFn(round).id,
+      winnerName: top ? top.name : '',
+      winnerAvatarUrl: top ? top.avatarUrl : '',
+      win: top ? top.payout : 0,
+      at: (round + 1) * cycle };
+  });
+}
+function roundWinners(settled, round) {
+  const map = {};
+  for (const b of settled) {
+    if (b.round !== round || !(b.payout > 0)) continue;
+    map[b.userId] = (map[b.userId] || 0) + b.payout;
+  }
+  return Object.entries(map).map(([userId, payout]) => {
+    const u = (db.users || []).find((x) => x.id === userId);
+    return { name: u ? u.name : 'Fun Chat User',
+      avatarUrl: u ? (u.avatarUrl || '') : '', payout };
+  }).sort((a, b) => b.payout - a.payout).slice(0, 3);
+}
 // Round: 30 second ka chakkar — 20s bet, 6s spin, 4s result.
 const FW_CYCLE = 30000, FW_BET_MS = 20000, FW_SPIN_MS = 26000;
 function fwRound(nowMs) {
@@ -358,6 +432,7 @@ function settleFoodWheel() {
   if (!Array.isArray(db.foodWheelBets)) db.foodWheelBets = [];
   const { slot, phase } = fwRound(Date.now());
   let changed = false;
+  const settledNow = [];
   for (const bet of db.foodWheelBets) {
     if (bet.settled) continue;
     if (bet.round > slot) continue;
@@ -368,12 +443,17 @@ function settleFoodWheel() {
     bet.payout = fwPayout(bet, winner);
     const u = (db.users || []).find((x) => x.id === bet.userId);
     if (u && bet.payout > 0) changeCoin(u, bet.payout, 'game_win', '', '', bet.id || '');
+    settledNow.push(bet);
     db.gameLog = db.gameLog || [];
     db.gameLog.push({ id: uid(), userId: bet.userId, game: 'food_wheel',
       amount: bet.amount, payout: bet.payout, outcome: bet.outcome,
-      winner: winner.id, round: bet.round, createdAt: now() });
+      winner: winner.id, round: bet.round,
+      createdAt: now() });
     changed = true;
   }
+  // Jackpot: har round ka bacha (kul bet - kul payout)
+  // >0 ho tabhi bache ka 5% pool me (legal+ON par hi).
+  jackpotContributeRounds('food_wheel', settledNow);
   if (changed) saveDb();
   return changed;
 }
@@ -436,6 +516,7 @@ function settleGreedyPro() {
   if (!Array.isArray(db.greedyProBets)) db.greedyProBets = [];
   const { slot, phase } = gpRound(Date.now());
   let changed = false;
+  const settledNow = [];
   for (const bet of db.greedyProBets) {
     if (bet.settled) continue;
     if (bet.round > slot) continue;
@@ -446,12 +527,17 @@ function settleGreedyPro() {
     bet.payout = gpPayout(bet, winner);
     const u = (db.users || []).find((x) => x.id === bet.userId);
     if (u && bet.payout > 0) changeCoin(u, bet.payout, 'game_win', '', '', bet.id || '');
+    settledNow.push(bet);
     db.gameLog = db.gameLog || [];
     db.gameLog.push({ id: uid(), userId: bet.userId, game: 'greedy_pro',
       amount: bet.amount, payout: bet.payout, outcome: bet.outcome,
-      winner: winner.id, round: bet.round, createdAt: now() });
+      winner: winner.id, round: bet.round,
+      createdAt: now() });
     changed = true;
   }
+  // Jackpot: har round ka bacha (kul bet - kul payout)
+  // >0 ho tabhi bache ka 5% pool me (legal+ON par hi).
+  jackpotContributeRounds('greedy_pro', settledNow);
   if (changed) saveDb();
   return changed;
 }
@@ -505,6 +591,7 @@ function settleGreedyLion() {
   if (!Array.isArray(db.greedyLionBets)) db.greedyLionBets = [];
   const { slot, phase } = glRound(Date.now());
   let changed = false;
+  const settledNow = [];
   for (const bet of db.greedyLionBets) {
     if (bet.settled) continue;
     if (bet.round > slot) continue;
@@ -515,12 +602,17 @@ function settleGreedyLion() {
     bet.payout = glPayout(bet, winner);
     const u = (db.users || []).find((x) => x.id === bet.userId);
     if (u && bet.payout > 0) changeCoin(u, bet.payout, 'game_win', '', '', bet.id || '');
+    settledNow.push(bet);
     db.gameLog = db.gameLog || [];
     db.gameLog.push({ id: uid(), userId: bet.userId, game: 'greedy_lion',
       amount: bet.amount, payout: bet.payout, outcome: bet.outcome,
-      winner: winner.id, round: bet.round, createdAt: now() });
+      winner: winner.id, round: bet.round,
+      createdAt: now() });
     changed = true;
   }
+  // Jackpot: har round ka bacha (kul bet - kul payout)
+  // >0 ho tabhi bache ka 5% pool me (legal+ON par hi).
+  jackpotContributeRounds('greedy_lion', settledNow);
   if (changed) saveDb();
   return changed;
 }
@@ -561,6 +653,7 @@ function settleBountyRacing() {
   if (!Array.isArray(db.bountyRacingBets)) db.bountyRacingBets = [];
   const { slot, phase } = brRound(Date.now());
   let changed = false;
+  const settledNow = [];
   for (const bet of db.bountyRacingBets) {
     if (bet.settled) continue;
     if (bet.round > slot) continue;
@@ -571,12 +664,17 @@ function settleBountyRacing() {
     bet.payout = bet.outcome === winner.id ? bet.amount * winner.mult : 0;
     const u = (db.users || []).find((x) => x.id === bet.userId);
     if (u && bet.payout > 0) changeCoin(u, bet.payout, 'game_win', '', '', bet.id || '');
+    settledNow.push(bet);
     db.gameLog = db.gameLog || [];
     db.gameLog.push({ id: uid(), userId: bet.userId, game: 'bounty_racing',
       amount: bet.amount, payout: bet.payout, outcome: bet.outcome,
-      winner: winner.id, round: bet.round, createdAt: now() });
+      winner: winner.id, round: bet.round,
+      createdAt: now() });
     changed = true;
   }
+  // Jackpot: har round ka bacha (kul bet - kul payout)
+  // >0 ho tabhi bache ka 5% pool me (legal+ON par hi).
+  jackpotContributeRounds('bounty_racing', settledNow);
   if (changed) saveDb();
   return changed;
 }
@@ -625,6 +723,10 @@ function ensureGame(id, name, items) {
   return g;
 }
 
+// Jackpot per-game pool keys (loadDb se pehle chahiye).
+const JACKPOT_GAMES = ['food_wheel', 'greedy_pro', 'greedy_lion',
+  'bounty_racing'];
+const JACKPOT_POOL_KEYS = [...JACKPOT_GAMES, 'legacy'];
 let db;
 function loadDb() {
   try {
@@ -639,12 +741,16 @@ function loadDb() {
       users: [], rooms: [], gifts: GIFTS, content: seedContent(),
       giftLog: [], direct: [], reports: [], otps: {}, refresh: {},
       notices: [], announcements: [], banners: [], games: seedGames(),
-      agencyTransfers: [], gmailUnlocks: [], adminLog: [],
+      agencyTransfers: [], agencyJoinRequests: [], gmailUnlocks: [], adminLog: [],
       walletTx: [], auditLog: [], securityAlerts: [], sessions: {},
       usedRefresh: {}, deviceAccounts: {}, blocked: {}, deviceBans: {},
       followRequests: [], dmAccepted: [], dmIgnored: [],
+      relationRequests: [], relations: [], inviteRecords: [],
+      inviteReward: { enabled: true, coin: 100000 },
+      ludoRewards: [], coinChestClaims: [],
       idempotency: {}, seq: 1000,
       luckyGift: { enabled: false, probabilities: null },
+      jackpot: defaultJackpot(),
     };
     saveDb();
     }
@@ -769,9 +875,29 @@ function loadDb() {
     db.giftsLuxury40V1 = true;
     saveDb();
   }
+
+  // Lucky Gift 30 (user 2026-12-25): ek baar ki migration.
+  // Purane gift ki Admin keemat/ON-OFF waise hi rahegi; Lucky
+  // 30 naye judenge upar wali keemat ke sath. Baad me Admin
+  // keemat badle to restart par wapas nahi hoga.
+  if (!db.giftsLucky30V1) {
+    for (const seed of LUCKY_GIFTS) {
+      const old = db.gifts.find((g) => g.id === seed.id);
+      if (old) {
+        old.name = seed.name; old.category = seed.category;
+        old.assetUrl = seed.assetUrl; old.priceCoin = seed.priceCoin;
+        old.priceDiamond = seed.priceDiamond;
+        if (old.enabled === undefined) old.enabled = true;
+      } else {
+        db.gifts.push({ ...seed });
+      }
+    }
+    db.giftsLucky30V1 = true;
+    saveDb();
+  }
   // Naye Admin control ke hisse: purane data par bhi apne aap ban jayein.
   for (const k of ['notices', 'announcements', 'banners',
-    'agencyTransfers', 'gmailUnlocks', 'adminLog']) {
+    'agencyTransfers', 'agencyJoinRequests', 'gmailUnlocks', 'adminLog']) {
     if (!Array.isArray(db[k])) db[k] = [];
   }
   if (!Array.isArray(db.games) || !db.games.length) db.games = seedGames();
@@ -780,7 +906,8 @@ function loadDb() {
   if (!db.refresh) db.refresh = {};
   // Security system (2026-12-24): naye hisse purane data par bhi.
   for (const k of ['walletTx', 'auditLog', 'securityAlerts',
-    'followRequests', 'dmAccepted', 'dmIgnored']) {
+    'followRequests', 'dmAccepted', 'dmIgnored',
+    'relationRequests', 'relations']) {
     if (!Array.isArray(db[k])) db[k] = [];
   }
   for (const k of ['sessions', 'usedRefresh', 'deviceAccounts', 'blocked', 'deviceBans']) {
@@ -793,6 +920,30 @@ function loadDb() {
   if (!db.luckyGift || typeof db.luckyGift !== 'object') {
     db.luckyGift = { enabled: false, probabilities: null };
   }
+  // Jackpot default BAND (legal approval bina ON nahi, pool bhi
+  // nahi katega). Purana data ho to setting/pool/history waisa
+  // rahega, bas legal-bina enabled khud band ho jayega.
+  ensureJackpot();
+  // Invite inaam schedule ON (owner faisla 2026-12-25):
+  // Day1 20,000 / Day3 30,000 / Day5 50,000 Coin inviter ko.
+  // Purana single-coin Admin setting is schedule ko nahi todega:
+  // purani rakam sirf legacy record me rahegi, payment schedule se.
+  if (!Array.isArray(db.inviteRecords)) db.inviteRecords = [];
+  if (db.inviteReward && typeof db.inviteReward === 'object' &&
+      Number(db.inviteReward.coin) > 0 &&
+      Number(db.inviteReward.coin) !== 100000 &&
+      !db.inviteRewardLegacy) {
+    db.inviteRewardLegacy = { enabled: !!db.inviteReward.enabled,
+      coin: Number(db.inviteReward.coin) || 0 };
+  }
+  db.inviteReward = { enabled: true, coin: 100000,
+    schedule: inviteSchedule() };
+  // Purane pending/rewarded record schedule milestones me migrate
+  // (sirf structure yaha; coin payment activity/claim par hoga,
+  // kyuki loadDb ke samay uid/now taiyar nahi hote).
+  for (const rec of db.inviteRecords) migrateInviteRecord(rec);
+  if (!Array.isArray(db.ludoRewards)) db.ludoRewards = [];
+  if (!Array.isArray(db.coinChestClaims)) db.coinChestClaims = [];
 }
 // Turant, pakka save: pehle debounce tha — server band/redeploy ho
 // jaye to aakhri badlav (DP, naam, coin) file me pahuncha hi nahi
@@ -881,6 +1032,722 @@ function changeCoin(user, delta, type, reason, adminId, refId, meta) {
   const prev = user.coin || 0;
   user.coin = Math.max(0, prev + delta);
   return recordTx(user, type, user.coin - prev, prev, reason, adminId, refId, meta);
+}
+
+// ---------- Jackpot (2026-12-25, per-game pool) ----------
+// CRITICAL legal niyam: default BAND. Jab tak Admin legalApproved
+// =true AUR enabled=true dono na kare, pool me ek coin bhi nahi
+// katega/jama nahi hoga aur draw bhi nahi hoga.
+// Har game ka jackpot ALAG pool hai (owner niyam): usi game me
+// khele coin se usi game ka pool banta hai, draw bhi usi game ke
+// players me hota hai. Food Wheel ka coin Greedy ke pool me kabhi
+// nahi jayega.
+// Hisaab: har round me bacha = kul bet - kul payout; bacha >0 ho
+// tabhi bache ka 5% usi game ke pool me, bacha <=0 (zyada coin
+// win hue) to pool me 0. Bet ke samay purana 25%/20% pool jod
+// hata diya hai — double nahi hoga, sirf yahi 5% bache wala rule.
+// Purana global pool (db.jackpot.pool) aur purane bet-time counter
+// (greedyProJackpot wagera) migration me gayab nahi hote: global
+// wala 'legacy' pool me alag pada rehta hai (total me dikhta hai,
+// admin draw game=legacy/all se bant sakta hai), aur har purana
+// game counter usi game ke pool me jud jata hai.
+// Draw par usi game ke eligible recent players (is period me
+// jeetne wale, winningAmount>0) me se winnerCount (default 2)
+// random winner; inaam prize=min(pool, prizeLimit) unke winning
+// amount (bet x multiplier = payout) ke anupaat me bantta hai.
+// Prize limit se upar wala aur rounding ka bacha coin usi game
+// ke pool me pada rehta hai, gayab nahi hota.
+function defaultJackpotPeriod() {
+  return { totalBet: 0, totalPayout: 0, remaining: 0,
+    poolAdd: 0, betCount: 0 };
+}
+function defaultJackpotPool() {
+  return { pool: 0, periodStartAt: '', lastDrawAt: '',
+    nextDrawAt: '', period: defaultJackpotPeriod() };
+}
+function defaultJackpot() {
+  const pools = {};
+  for (const g of JACKPOT_POOL_KEYS) pools[g] = defaultJackpotPool();
+  return {
+    enabled: false, legalApproved: false,
+    intervalMinutes: 1440, prizeLimit: 100000, minPool: 1000,
+    winnerCount: 2, pools, contributions: [], history: [],
+  };
+}
+function jackpotOn(j) { return !!(j && j.enabled && j.legalApproved); }
+function ensureJackpot() {
+  if (!db.jackpot || typeof db.jackpot !== 'object') {
+    db.jackpot = defaultJackpot();
+  }
+  const j = db.jackpot; const d = defaultJackpot();
+  j.enabled = j.enabled === true;
+  j.legalApproved = j.legalApproved === true;
+  // Legal approval bina enabled reh hi nahi sakta (purana/tamper
+  // data ho to bhi server khud band kar dega).
+  if (j.enabled && !j.legalApproved) j.enabled = false;
+  const intIn = (v, def, min, max) => {
+    const n = Math.floor(Number(v));
+    return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : def;
+  };
+  j.intervalMinutes = intIn(j.intervalMinutes, d.intervalMinutes, 1, 43200);
+  j.prizeLimit = intIn(j.prizeLimit, d.prizeLimit, 0, 1000000000);
+  j.minPool = intIn(j.minPool, d.minPool, 1, 1000000000);
+  j.winnerCount = intIn(j.winnerCount, d.winnerCount, 1, 20);
+  if (!j.pools || typeof j.pools !== 'object') j.pools = {};
+  for (const g of JACKPOT_POOL_KEYS) {
+    if (!j.pools[g] || typeof j.pools[g] !== 'object') {
+      j.pools[g] = defaultJackpotPool();
+    }
+    const p = j.pools[g];
+    p.pool = Math.max(0, Math.floor(Number(p.pool) || 0));
+    for (const k of ['periodStartAt', 'lastDrawAt', 'nextDrawAt']) {
+      if (typeof p[k] !== 'string') p[k] = '';
+    }
+    if (!p.period || typeof p.period !== 'object') {
+      p.period = defaultJackpotPeriod();
+    }
+    for (const k of Object.keys(defaultJackpotPeriod())) {
+      p.period[k] = Math.max(0, Math.floor(Number(p.period[k]) || 0));
+    }
+  }
+  // Migration: purana EK global pool/period/date 'legacy' pool me
+  // chala jata hai — coin gayab nahi hota, total me dikhta hai.
+  // Top-level purane field hata diye jate hain taaki dobara na jude.
+  if (j.pool !== undefined || j.period !== undefined ||
+      j.periodStartAt !== undefined || j.lastDrawAt !== undefined ||
+      j.nextDrawAt !== undefined) {
+    const legacy = j.pools.legacy;
+    legacy.pool += Math.max(0, Math.floor(Number(j.pool) || 0));
+    if (j.period && typeof j.period === 'object') {
+      for (const k of Object.keys(defaultJackpotPeriod())) {
+        legacy.period[k] +=
+          Math.max(0, Math.floor(Number(j.period[k]) || 0));
+      }
+    }
+    for (const k of ['periodStartAt', 'lastDrawAt', 'nextDrawAt']) {
+      if (!legacy[k] && typeof j[k] === 'string') legacy[k] = j[k];
+    }
+    delete j.pool; delete j.period;
+    delete j.periodStartAt; delete j.lastDrawAt; delete j.nextDrawAt;
+  }
+  // Migration: purane bet-time counter (25%/20% wale) usi game ke
+  // pool me jud jate hain, fir counter hat jata hai (double nahi).
+  for (const [field, game] of [
+    ['foodWheelJackpot', 'food_wheel'],
+    ['greedyProJackpot', 'greedy_pro'],
+    ['greedyLionJackpot', 'greedy_lion'],
+    ['bountyRacingJackpot', 'bounty_racing'],
+  ]) {
+    if (db[field] !== undefined) {
+      j.pools[game].pool +=
+        Math.max(0, Math.floor(Number(db[field]) || 0));
+      delete db[field];
+    }
+  }
+  if (!Array.isArray(j.contributions)) j.contributions = [];
+  if (!Array.isArray(j.history)) j.history = [];
+  // Purane record par game na ho to wo global zamane ka hai: legacy.
+  for (const c of j.contributions) if (!c.game) c.game = 'legacy';
+  for (const h of j.history) if (!h.game) h.game = 'legacy';
+  if (jackpotOn(j)) {
+    for (const g of JACKPOT_POOL_KEYS) {
+      const p = j.pools[g];
+      if (!p.periodStartAt) p.periodStartAt = new Date().toISOString();
+      if (!p.nextDrawAt) {
+        p.nextDrawAt = new Date(Date.now() +
+          j.intervalMinutes * 60000).toISOString();
+      }
+    }
+  }
+  return j;
+}
+function jackpotPoolAmount(game) {
+  const j = ensureJackpot();
+  return j.pools[game] ? j.pools[game].pool : 0;
+}
+function jackpotTotalPool(j) {
+  return JACKPOT_POOL_KEYS.reduce((a, g) => a + j.pools[g].pool, 0);
+}
+// Har round ka hisaab, sirf usi game ke pool me: bacha
+// (remaining) = kul bet - kul payout. Bacha >0 ho tabhi bache ka
+// 5% pool me; bacha <=0 to 0. Cumulative hisaab hai
+// (floor(period remaining x 5%)) taaki chhote-chhote floor se
+// coin gayab na ho. Band/legal-bina ho to kuch nahi katega,
+// period hisaab bhi nahi badhega.
+function jackpotContributeRounds(game, settledBets) {
+  const j = ensureJackpot();
+  if (!jackpotOn(j) || !settledBets.length ||
+      !JACKPOT_GAMES.includes(game)) return 0;
+  const p = j.pools[game];
+  const byRound = {};
+  for (const bet of settledBets) {
+    if (!byRound[bet.round]) byRound[bet.round] = [];
+    byRound[bet.round].push(bet);
+  }
+  let added = 0;
+  for (const [round, bets] of Object.entries(byRound)) {
+    const totalBet = bets.reduce((a, b) =>
+      a + Math.max(0, Math.floor(Number(b.amount) || 0)), 0);
+    const totalPayout = bets.reduce((a, b) =>
+      a + Math.max(0, Math.floor(Number(b.payout) || 0)), 0);
+    const remaining = Math.max(0, totalBet - totalPayout);
+    p.period.totalBet += totalBet;
+    p.period.totalPayout += totalPayout;
+    p.period.remaining += remaining;
+    p.period.betCount += bets.length;
+    const target = Math.floor(p.period.remaining * 0.05);
+    const add = Math.max(0, target - p.period.poolAdd);
+    p.period.poolAdd += add;
+    p.pool += add;
+    added += add;
+    j.contributions.push({
+      id: uid(), game, round: Number(round), betCount: bets.length,
+      totalBet, totalPayout, remaining, poolAdd: add,
+      createdAt: now(),
+    });
+  }
+  if (j.contributions.length > 1000) {
+    j.contributions = j.contributions.slice(-1000);
+  }
+  return added;
+}
+// Us game ke is period ke players + unki jeet ka hisaab. Legacy
+// pool ke liye chaaro game ke players (purana global period).
+// Eligible sirf wahi jinka winningAmount>0 hai, kyunki inaam
+// winning amount (bet x multiplier) ke anupaat me bantta hai.
+function jackpotPlayers(game) {
+  const j = ensureJackpot();
+  if (!JACKPOT_POOL_KEYS.includes(game)) return [];
+  const since = j.pools[game].periodStartAt
+    ? Date.parse(j.pools[game].periodStartAt) : 0;
+  const map = {};
+  for (const g of db.gameLog || []) {
+    if (game === 'legacy'
+      ? !JACKPOT_GAMES.includes(g.game) : g.game !== game) continue;
+    const at = Date.parse(g.createdAt || '');
+    if (since && (!Number.isFinite(at) || at < since)) continue;
+    const amount = Math.max(0, Math.floor(Number(g.amount) || 0));
+    const payout = Math.max(0, Math.floor(Number(g.payout) || 0));
+    if (!map[g.userId]) {
+      map[g.userId] = { userId: g.userId, totalBet: 0, betCount: 0,
+        winningBet: 0, winningAmount: 0 };
+    }
+    const row = map[g.userId];
+    row.totalBet += amount; row.betCount += 1;
+    if (payout > 0) { row.winningBet += amount; row.winningAmount += payout; }
+  }
+  return Object.values(map).filter((row) => {
+    if (!(row.winningAmount > 0)) return false;
+    const u = (db.users || []).find((x) => x.id === row.userId);
+    return !!u && !u.anonymizedAt;
+  });
+}
+function jackpotDrawOne(manual, game) {
+  const j = ensureJackpot();
+  if (!jackpotOn(j)) {
+    return { ok: false, game,
+      error: 'Jackpot band hai. Legal approval ke bina draw nahi hoga.' };
+  }
+  const p = j.pools[game];
+  if (p.pool < j.minPool) {
+    return { ok: false, game,
+      error: `${game} pool ${p.pool} hai, kam-se-kam ${j.minPool} chahiye. Draw nahi hua, pool waisa hi raha.` };
+  }
+  const eligible = jackpotPlayers(game);
+  if (!eligible.length) {
+    return { ok: false, game,
+      error: `${game} ke is period me jeetne wala koi eligible player nahi hai. Draw nahi hua, pool waisa hi raha.` };
+  }
+  const poolBefore = p.pool;
+  const prize = j.prizeLimit > 0 ? Math.min(poolBefore, j.prizeLimit)
+    : poolBefore;
+  // Random winner bina dohraaye (crypto random).
+  const bag = eligible.slice(); const picked = [];
+  const count = Math.min(j.winnerCount, bag.length);
+  for (let i = 0; i < count; i += 1) {
+    picked.push(bag.splice(crypto.randomInt(bag.length), 1)[0]);
+  }
+  const totalWinning = picked.reduce((a, w) => a + w.winningAmount, 0);
+  const drawId = uid(); const drawnAt = now();
+  let distributed = 0;
+  const winners = picked.map((w) => {
+    const u = (db.users || []).find((x) => x.id === w.userId);
+    // Floor share: rounding ka bacha coin usi pool me rahega.
+    const share = totalWinning > 0
+      ? Math.floor(prize * w.winningAmount / totalWinning) : 0;
+    distributed += share;
+    if (u && share > 0) {
+      changeCoin(u, share, 'JACKPOT_WIN',
+        'Jackpot inaam (winning amount ke anupaat me)', '', drawId,
+        { game });
+    }
+    return {
+      userId: w.userId, name: u ? u.name : '',
+      funId: u ? (u.funId || '') : '',
+      avatarUrl: u ? (u.avatarUrl || '') : '',
+      bet: w.winningBet,
+      multiplier: w.winningBet > 0
+        ? Math.round((w.winningAmount / w.winningBet) * 100) / 100 : 0,
+      winningAmount: w.winningAmount, share, popupAckedAt: '',
+    };
+  });
+  p.pool = poolBefore - distributed;
+  const entry = {
+    id: drawId, game, drawnAt, manual: !!manual,
+    periodStartAt: p.periodStartAt,
+    totalBet: p.period.totalBet,
+    totalPayout: p.period.totalPayout,
+    remaining: p.period.remaining,
+    netRemaining: p.period.totalBet - p.period.totalPayout,
+    betCount: p.period.betCount,
+    poolAdd: p.period.poolAdd,
+    poolBefore, prize, distributed, poolAfter: p.pool,
+    prizeLimit: j.prizeLimit, winnerCount: j.winnerCount,
+    eligibleCount: eligible.length, winners,
+  };
+  j.history.push(entry);
+  if (j.history.length > 200) j.history = j.history.slice(-200);
+  p.lastDrawAt = drawnAt;
+  p.periodStartAt = drawnAt;
+  p.period = defaultJackpotPeriod();
+  p.nextDrawAt = new Date(Date.now() +
+    j.intervalMinutes * 60000).toISOString();
+  saveDb();
+  return { ok: true, game, entry };
+}
+// game diya ho to sirf usi game ka draw; game na ho/'all' ho to
+// har pool (4 game + legacy) alag-alag draw hoga — jo pool taiyar
+// hai wo bant jayega, jo nahi uska kaaran results me milega aur
+// uska coin waisa hi pada rahega. Ek bhi draw na ho to ok=false.
+function jackpotDraw(manual, game) {
+  if (game && game !== 'all') {
+    if (!JACKPOT_POOL_KEYS.includes(game)) {
+      return { ok: false, game,
+        error: `Galat game: ${game}. Game ${JACKPOT_POOL_KEYS.join('/')} ya all rakho.` };
+    }
+    const r = jackpotDrawOne(manual, game);
+    return { ...r, entry: r.entry || null,
+      entries: r.ok ? [r.entry] : [],
+      results: [{ game, ok: r.ok,
+        ...(r.ok ? { drawId: r.entry.id } : { error: r.error }) }] };
+  }
+  const entries = []; const results = [];
+  for (const g of JACKPOT_POOL_KEYS) {
+    const r = jackpotDrawOne(manual, g);
+    if (r.ok) {
+      entries.push(r.entry);
+      results.push({ game: g, ok: true, drawId: r.entry.id });
+    } else {
+      results.push({ game: g, ok: false, error: r.error });
+    }
+  }
+  if (!entries.length) {
+    return { ok: false, entry: null, entries, results,
+      error: 'Kisi bhi game ka draw nahi hua. ' +
+        results.map((r) => r.error).join(' ') };
+  }
+  return { ok: true, entry: entries[0], entries, results };
+}
+// Interval poora ho to har due pool ka apne aap draw. Pool kam /
+// eligible na ho to us pool ka draw rukega aur nextDrawAt due hi
+// rahega — pool bharte hi agle check par draw ho jayega, coin
+// gayab nahi hoga. Dusre game ka draw isse nahi rukega.
+function jackpotMaybeDraw() {
+  const j = ensureJackpot();
+  if (!jackpotOn(j)) return null;
+  const entries = [];
+  for (const g of JACKPOT_POOL_KEYS) {
+    const p = j.pools[g];
+    if (!p.nextDrawAt || Date.now() < Date.parse(p.nextDrawAt)) continue;
+    const r = jackpotDrawOne(false, g);
+    if (r.ok) entries.push(r.entry);
+  }
+  return entries.length ? entries : null;
+}
+function pubJackpotHistory(entry) {
+  return {
+    id: entry.id, game: entry.game || 'legacy',
+    drawnAt: entry.drawnAt, manual: !!entry.manual,
+    totalBet: entry.totalBet || 0,
+    totalPayout: entry.totalPayout || 0,
+    remaining: entry.remaining || 0,
+    netRemaining: entry.netRemaining || 0,
+    poolAdd: entry.poolAdd || 0,
+    poolBefore: entry.poolBefore || 0, prize: entry.prize || 0,
+    distributed: entry.distributed || 0,
+    poolAfter: entry.poolAfter || 0,
+    eligibleCount: entry.eligibleCount || 0,
+    winners: (entry.winners || []).map((w) => ({
+      name: w.name, funId: w.funId, avatarUrl: w.avatarUrl,
+      bet: w.bet, multiplier: w.multiplier,
+      winningAmount: w.winningAmount, share: w.share,
+    })),
+  };
+}
+// pools map me har game (+legacy) ka alag pool/period/eligible;
+// pool bina game ke kul total hai, game diya ho to usi game ka
+// pool (totalPool me hamesha kul). period bhi usi hisaab se.
+function jackpotStatus(game) {
+  const j = ensureJackpot();
+  const on = jackpotOn(j);
+  const pools = {};
+  for (const g of JACKPOT_POOL_KEYS) {
+    const p = j.pools[g];
+    pools[g] = {
+      game: g, pool: p.pool,
+      periodStartAt: p.periodStartAt, lastDrawAt: p.lastDrawAt,
+      nextDrawAt: on ? p.nextDrawAt : '',
+      period: { ...p.period },
+      eligibleCount: on ? jackpotPlayers(g).length : 0,
+    };
+  }
+  const totalPool = jackpotTotalPool(j);
+  const sel = JACKPOT_POOL_KEYS.includes(game) ? pools[game] : null;
+  const aggPeriod = defaultJackpotPeriod();
+  for (const g of JACKPOT_POOL_KEYS) {
+    for (const k of Object.keys(aggPeriod)) {
+      aggPeriod[k] += j.pools[g].period[k];
+    }
+  }
+  const nextDraws = JACKPOT_POOL_KEYS
+    .map((g) => j.pools[g].nextDrawAt).filter(Boolean).sort();
+  const lastDraws = JACKPOT_POOL_KEYS
+    .map((g) => j.pools[g].lastDrawAt).filter(Boolean).sort();
+  const periodStarts = JACKPOT_POOL_KEYS
+    .map((g) => j.pools[g].periodStartAt).filter(Boolean).sort();
+  return {
+    enabled: on, legalApproved: j.legalApproved,
+    status: on ? 'on' : 'off',
+    intervalMinutes: j.intervalMinutes, prizeLimit: j.prizeLimit,
+    minPool: j.minPool, winnerCount: j.winnerCount,
+    game: sel ? game : 'all',
+    pool: sel ? sel.pool : totalPool, totalPool,
+    legacyPool: j.pools.legacy.pool, pools,
+    periodStartAt: sel ? sel.periodStartAt
+      : (periodStarts[0] || ''),
+    lastDrawAt: sel ? sel.lastDrawAt
+      : (lastDraws[lastDraws.length - 1] || ''),
+    nextDrawAt: on ? (sel ? sel.nextDrawAt : (nextDraws[0] || '')) : '',
+    period: sel ? { ...sel.period } : aggPeriod,
+    eligibleCount: sel ? sel.eligibleCount
+      : JACKPOT_GAMES.reduce((a, g) => a + pools[g].eligibleCount, 0),
+  };
+}
+
+// ---------- Invite / Broad link (2026-12-25) ----------
+const WEBSITE_BASE = (process.env.WEBSITE_URL ||
+  'https://fun-chat.pages.dev').replace(/\/$/, '');
+// Invite schedule (owner faisla): Day1 = claim/login wala din,
+// Day3 = claim ke 2 din baad, Day5 = claim ke 4 din baad (Dubai
+// date). Day1 claim par turant; Day3/Day5 tab jab invitee us din
+// ya uske baad pehli baar app active ho (authenticated /api/me
+// ya login) — beech me ek din miss ho jaye to inaam khatam nahi,
+// agli activity par mil jayega. Har milestone sirf ek baar
+// (idempotent), ledger me INVITE_REWARD entry ke sath.
+function inviteSchedule() {
+  return [
+    { day: 1, coin: 20000 },
+    { day: 3, coin: 30000 },
+    { day: 5, coin: 50000 },
+  ];
+}
+function refreshInviteRecord(rec) {
+  const ms = Array.isArray(rec.milestones) ? rec.milestones : [];
+  rec.coin = ms.filter((m) => m.status === 'paid')
+    .reduce((a, m) => a + (m.coin || 0), 0);
+  rec.totalEarned = rec.coin;
+  rec.totalPending = ms.filter((m) => m.status !== 'paid')
+    .reduce((a, m) => a + (m.coin || 0), 0);
+  rec.pendingCoin = rec.totalPending;
+  rec.status = ms.length && ms.every((m) => m.status === 'paid')
+    ? 'rewarded' : (rec.coin > 0 ? 'partial' : 'pending');
+  return rec;
+}
+// Purana record (single coin / pending) -> schedule milestones.
+// Purana rewarded: jo coin mil chuka wahi Day1 paid mana jayega
+// (dobara nahi), Day3/Day5 schedule se pending rahenge.
+// Purana pending: poora schedule, Day1 claim ho chuka hai isliye
+// agli sweep/activity par turant milega.
+function migrateInviteRecord(rec) {
+  if (!rec || typeof rec !== 'object') return rec;
+  if (Array.isArray(rec.milestones) && rec.milestones.length) {
+    return refreshInviteRecord(rec);
+  }
+  const claimDate = dubaiDate(rec.createdAt) || dubaiDate();
+  const oldCoin = Number(rec.coin) || 0;
+  const wasRewarded = rec.status === 'rewarded' && oldCoin > 0;
+  rec.milestones = inviteSchedule().map((sch) => ({
+    day: sch.day,
+    coin: wasRewarded && sch.day === 1 ? oldCoin : sch.coin,
+    status: wasRewarded && sch.day === 1 ? 'paid' : 'pending',
+    paidAt: wasRewarded && sch.day === 1
+      ? (rec.rewardedAt || rec.createdAt || '') : '',
+    dueDate: shiftDate(claimDate, sch.day - 1),
+  }));
+  if (!wasRewarded) rec.rewardedAt = '';
+  return refreshInviteRecord(rec);
+}
+function inviteStats(u) {
+  const recs = (db.inviteRecords || []).filter((r) => r.inviterId === u.id);
+  for (const r of recs) migrateInviteRecord(r);
+  const earned = recs.reduce((a, r) => a + (r.totalEarned || 0), 0);
+  const pendingCoin = recs.reduce((a, r) => a + (r.totalPending || 0), 0);
+  return {
+    inviteCode: u.funId || '',
+    inviteLink: `${WEBSITE_BASE}/invite?code=${encodeURIComponent(u.funId || '')}`,
+    inviteCount: recs.length,
+    inviteCoinEarned: earned,
+    inviteTotalEarned: earned,
+    invitePendingCoin: pendingCoin,
+    inviteTotalPending: pendingCoin,
+    invitePending: recs.filter((r) => (r.totalPending || 0) > 0).length,
+    rewardEnabled: true,
+    rewardCoin: inviteSchedule().reduce((a, x) => a + x.coin, 0),
+    inviteSchedule: inviteSchedule(),
+    schedule: inviteSchedule(),
+  };
+}
+// Ek record ke due milestone pay karo. activeDate diya ho to
+// Day3/Day5 bhi (invitee active hai); na ho to sirf Day1, kyuki
+// Day1 ki shart (claim/login) pehle hi poori ho chuki hai.
+function processInviteRecord(rec, activeDate) {
+  migrateInviteRecord(rec);
+  const inviter = db.users.find((x) => x.id === rec.inviterId);
+  if (!inviter) return 0;
+  let paidCoin = 0;
+  for (const m of rec.milestones) {
+    if (m.status === 'paid') continue;
+    const due = m.day === 1 ||
+      (activeDate && m.dueDate && activeDate >= m.dueDate);
+    if (!due) continue;
+    m.status = 'paid';
+    m.paidAt = now();
+    paidCoin += m.coin;
+    changeCoin(inviter, m.coin, 'INVITE_REWARD',
+      `Invite reward Day ${m.day}`, '', `${rec.id}:day${m.day}`,
+      { receiverId: rec.inviteeId });
+  }
+  if (paidCoin) {
+    rec.lastPaidAt = now();
+    refreshInviteRecord(rec);
+    if (rec.status === 'rewarded') rec.rewardedAt = rec.lastPaidAt;
+  }
+  return paidCoin;
+}
+// Purane pending ka Day1: inviter/admin ke dekhne par bhi mil
+// jaye, invitee ke wapas aane ka intezaar Day1 par nahi.
+function payInviteDay1s() {
+  let paid = 0;
+  for (const rec of db.inviteRecords || []) {
+    if (processInviteRecord(rec, null) > 0) paid += 1;
+  }
+  if (paid) saveDb();
+  return paid;
+}
+// Invitee app active hua (login ya authenticated /api/me):
+// due Day3/Day5 milestone inviter ko turant.
+function touchInviteeActivity(user) {
+  if (!user) return 0;
+  const today = dubaiDate();
+  let changed = false;
+  if (user.lastActiveDate !== today) {
+    user.lastActiveDate = today;
+    changed = true;
+  }
+  let paidCoin = 0;
+  for (const rec of db.inviteRecords || []) {
+    if (rec.inviteeId === user.id) {
+      paidCoin += processInviteRecord(rec, today);
+    }
+  }
+  if (paidCoin || changed) saveDb();
+  return paidCoin;
+}
+// Naya user invite code se aaya: record + Day1 inaam turant,
+// Day3/Day5 invitee ki us din ki activity par.
+function claimInvite(user, codeRaw) {
+  const code = String(codeRaw || '').trim().toUpperCase();
+  if (!code || !user) return null;
+  if ((db.inviteRecords || []).some((r) => r.inviteeId === user.id)) return null;
+  // Sirf naya account (7 din ke andar) invite code laga sakta hai —
+  // purani ID baad me kisi ka code laga kar inaam nahi le sakti.
+  const ageMs = Date.now() - Date.parse(user.createdAt || 0);
+  if (!(ageMs >= 0 && ageMs < 7 * 24 * 3600000)) return null;
+  const inviter = db.users.find((x) =>
+    String(x.funId || '').toUpperCase() === code);
+  if (!inviter || inviter.id === user.id) return null;
+  const claimDate = dubaiDate();
+  const rec = { id: uid(), inviterId: inviter.id, inviteeId: user.id,
+    code, coin: 0, status: 'pending', createdAt: now(), rewardedAt: '',
+    milestones: inviteSchedule().map((sch) => ({
+      day: sch.day, coin: sch.coin, status: 'pending', paidAt: '',
+      dueDate: shiftDate(claimDate, sch.day - 1),
+    })) };
+  db.inviteRecords.push(rec);
+  user.invitedBy = inviter.id;
+  processInviteRecord(rec, claimDate);
+  saveDb();
+  return rec;
+}
+// Report photo saboot: sirf jpeg/png/webp data URL, zyada se
+// zyada 1.5MB asli photo, file ke pehle bytes (magic) bhi type
+// se milne chahiye — nakli type likh kar kuch aur nahi bheja
+// ja sakta. Photo sirf Admin reports me dikhegi, kisi user ko nahi.
+function validateReportPhoto(raw) {
+  if (raw === undefined || raw === null || raw === '') return { photo: '' };
+  const text = String(raw);
+  const m = text.match(
+    /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/);
+  if (!m) return { error: 'Report photo must be a JPEG, PNG or WebP image.' };
+  let buf;
+  try { buf = Buffer.from(m[2], 'base64'); } catch (_) {
+    return { error: 'Report photo could not be read.' };
+  }
+  if (!buf.length) return { error: 'Report photo could not be read.' };
+  if (buf.length > 1500000) {
+    return { error: 'Report photo is too large. Maximum 1.5 MB.' };
+  }
+  const magicOk = m[1] === 'jpeg'
+    ? (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)
+    : m[1] === 'png'
+      ? (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e &&
+         buf[3] === 0x47)
+      : (buf.toString('ascii', 0, 4) === 'RIFF' &&
+         buf.toString('ascii', 8, 12) === 'WEBP');
+  if (!magicOk) return { error: 'Report photo file does not match its type.' };
+  return { photo: text };
+}
+// ---------- Coin Chest (server-verified, 2026-12-25) ----------
+// Progress sirf asli server data se: gift log, game_win ledger,
+// daily-login claim. Jis task ka data server par hai hi nahi
+// (room/mic time, photo like, room me aane wale) uska progress
+// null + verified:false — fake number kabhi nahi, claim bhi nahi.
+// Har claim din/task/step par ek hi baar, ledger COIN_CHEST.
+function coinChestProgress(user) {
+  const today = dubaiDate();
+  const giftsToday = (db.giftLog || []).filter((g) =>
+    g.senderId === user.id && g.receiverId !== user.id &&
+    dubaiDate(g.createdAt) === today);
+  const giftUsers = new Set(giftsToday.map((g) => g.receiverId));
+  const weekAgo = Date.now() - 7 * 24 * 3600000;
+  const giftNewUserCoin = giftsToday.reduce((a, g) => {
+    const receiver = db.users.find((x) => x.id === g.receiverId);
+    const created = receiver ? Date.parse(receiver.createdAt || 0) : 0;
+    return a + (created >= weekAgo ? (g.coinValue || 0) : 0);
+  }, 0);
+  const sentTo = giftUsers;
+  const receivedFrom = new Set((db.giftLog || [])
+    .filter((g) => g.receiverId === user.id &&
+      g.senderId !== user.id && dubaiDate(g.createdAt) === today)
+    .map((g) => g.senderId));
+  const mutual = [...sentTo].filter((id) => receivedFrom.has(id)).length;
+  const gameWinCoin = (db.walletTx || [])
+    .filter((t) => t.userId === user.id && t.type === 'game_win' &&
+      (t.amount || 0) > 0 && dubaiDate(t.createdAt) === today)
+    .reduce((a, t) => a + t.amount, 0);
+  return {
+    today, giftUsers: giftUsers.size, giftNewUserCoin, mutual,
+    gameWinCoin,
+    // Daily-login claim ki date UTC se likhi jati hai (purana
+    // system), isliye wahi date se milan.
+    dailyClaimed: user.dailyDate ===
+      new Date().toISOString().slice(0, 10),
+  };
+}
+function coinChestStatus(user) {
+  const prog = coinChestProgress(user);
+  const claims = (db.coinChestClaims || []).filter((c) =>
+    c.userId === user.id && c.date === prog.today);
+  const claimedIds = new Set(claims.map((c) => c.chestId));
+  const step = (taskId, n, target, coin, progress) => ({
+    step: n, chestId: `${taskId}_${n}`, target, coin,
+    complete: progress !== null && progress >= target,
+    claimed: claimedIds.has(`${taskId}_${n}`),
+    claimable: progress !== null && progress >= target &&
+      !claimedIds.has(`${taskId}_${n}`),
+  });
+  const task = (id, title, unit, progress, steps) => ({
+    id, title, unit, verified: progress !== null, progress,
+    steps: steps.map(([target, coin], i) =>
+      step(id, i + 1, target, coin, progress)),
+  });
+  const noData = 'Server par iska data abhi nahi hai, isliye ' +
+    'progress/claim band hai — fake progress nahi dikhaya jata.';
+  const tasks = [
+    task('active_in_room', 'Active in Room', 'minutes', null,
+      [[2, 3000], [10, 5000], [20, 8000]]),
+    task('on_mic', 'On MIC', 'minutes', null,
+      [[5, 3000], [15, 5000], [25, 8000]]),
+    task('like_photos', 'Like Your Favorite Photos', 'people', null,
+      [[10, 10000], [20, 20000], [30, 30000]]),
+    task('active_new_room', 'Active in New Room', 'minutes', null,
+      [[2, 3000], [10, 5000], [20, 8000]]),
+    task('win_coins_games', 'Win Coins in Games', 'coins',
+      prog.gameWinCoin, [[5000, 3000], [30000, 5000], [100000, 8000]]),
+    task('host_first_mic', 'Host on First MIC', 'minutes', null,
+      [[5, 1000], [15, 3000], [30, 5000]]),
+    task('gift_users', 'Gift Users', 'people', prog.giftUsers,
+      [[2, 3000], [5, 5000], [15, 12000]]),
+    task('users_on_mic_your_room', 'Users on Mic in Your Room',
+      'people', null, [[5, 3000], [15, 5000], [30, 20000]]),
+    task('users_entering_your_room', 'Users Entering Your Room',
+      'people', null, [[10, 3000], [20, 5000], [50, 20000]]),
+    task('gift_new_users', 'Gift New Users', 'coins',
+      prog.giftNewUserCoin, [[5000, 10000], [20000, 30000], [50000, 60000]]),
+    task('mutual_gift_senders', 'Mutual Gift Senders', 'people',
+      prog.mutual, [[1, 5000], [5, 10000], [15, 40000]]),
+  ];
+  for (const t of tasks) if (!t.verified) t.note = noData;
+  const chest = (id, title, coin, progress, target, note) => ({
+    id, chestId: id, title, coin, progress, target,
+    verified: progress !== null,
+    complete: progress !== null && progress >= target,
+    claimed: claimedIds.has(id),
+    claimable: progress !== null && progress >= target &&
+      !claimedIds.has(id),
+    ...(note ? { note } : {}),
+  });
+  const chests = [
+    // Free Chest: aaj app active (ye status/claim hi saboot hai).
+    chest('free_chest', 'Free Chest', 1000, 1, 1),
+    chest('daily_chest', 'Daily Chest', 2000,
+      prog.dailyClaimed ? 1 : 0, 1,
+      prog.dailyClaimed ? '' :
+        'Pehle aaj ka Daily Reward claim karo, fir Daily Chest khulega.'),
+    chest('silver_chest', 'Silver Chest', 0, null, 1, noData),
+    chest('gold_chest', 'Gold Chest', 0, null, 1, noData),
+    chest('task_chest', 'Task Chest', 0, null, 1,
+      'Task ke step alag-alag claim hote hain (neeche tasks).'),
+    chest('super_chest', 'Super Chest', 0, null, 1, noData),
+  ];
+  return { ok: true, date: prog.today, balance: balance(user),
+    chests, tasks,
+    claimedToday: claims.map((c) => ({ chestId: c.chestId,
+      coin: c.coin, createdAt: c.createdAt })) };
+}
+// Chatroom me sirf Fun Chat ke link chalenge, dusri app/site ke nahi.
+function hasForeignLink(text) {
+  const t = String(text || '');
+  const urls = t.match(/(?:https?:\/\/|www\.|[a-z0-9-]+\.(?:com|in|net|org|io|me|app|dev|xyz|link|site|online|co|gg|tv)\b)[^\s]*/gi) || [];
+  for (const raw of urls) {
+    let host = raw.toLowerCase()
+      .replace(/^https?:\/\//, '').replace(/^www\./, '')
+      .split(/[/?#]/)[0];
+    if (host === 'fun-chat.pages.dev' ||
+        host.endsWith('.fun-chat.pages.dev') ||
+        host === 'fun-chat-server-n49g.onrender.com') continue;
+    return true;
+  }
+  // Dusri app ke scheme link (whatsapp://, tg:// aadi) bhi band.
+  // http/https upar host se check ho chuka, funchat:// apna hai.
+  const schemes = t.match(/\b([a-z][a-z0-9+.-]*):\/\//gi) || [];
+  for (const sc of schemes) {
+    const name = sc.replace(/:\/\/$/, '').toLowerCase();
+    if (name !== 'http' && name !== 'https' && name !== 'funchat') {
+      return true;
+    }
+  }
+  return false;
 }
 // Gems ledger: 1 Coin gift value = 10 Gems receiver ko.
 function changeGems(user, delta, type, reason, refId, meta) {
@@ -1056,7 +1923,8 @@ function accountSnapshot(user) {
       ? (user.coverUrl || '') : '',
     gender: user.gender || '', birthday: user.birthday || '',
     country: user.country || '', language: user.language || '',
-    level: user.level || 1, vipLevel: user.vipLevel || 0,
+    level: refreshLevel(user).level, vipLevel: user.vipLevel || 0,
+    lifetimeGiftCoinSent: user.lifetimeGiftCoinSent || 0,
     coin: user.coin || 0, diamond: user.diamond || 0,
     gems: user.gems || 0, iat: Date.now(),
   };
@@ -1114,9 +1982,54 @@ function issueTokens(user, deviceId, keepSid) {
 // ---------- Profile & Privacy (user 2026-12-24) ----------
 // Badge tier server hi deta hai: mile hue gift ke kul coin par.
 // 10K Blue, 20K Brown, 50K Pink, 70K Light Gold, 100K Gold.
+// Level hisaab (user 2026-12-24): gift me lagaya kul coin.
+// Lv1=10K, Lv2 aur 20K (kul 30K), Lv3 aur 30K (kul 60K) ...
+// Lv100 kul 50,500,000 coin par. Level account ke sath hamesha
+// rehta hai, kabhi neeche nahi jata.
+function levelNeed(level) { return 10000 * level * (level + 1) / 2; }
+function sentGiftCoin(u) {
+  const fromLog = (db.giftLog || []).reduce((sum, g) =>
+    g.senderId === u.id ? sum + (g.coinValue || 0) : sum, 0);
+  return Math.max(fromLog, u.lifetimeGiftCoinSent || 0);
+}
+function levelOf(u) {
+  const total = sentGiftCoin(u);
+  let level = 0;
+  while (level < 100 && total >= levelNeed(level + 1)) level += 1;
+  // Ek baar khula level hamesha account ke sath rahega.
+  level = Math.max(level, Math.min(100, u.levelUnlocked || 0));
+  return { level, total,
+    nextNeed: level >= 100 ? levelNeed(100) : levelNeed(level + 1),
+    icon: level > 0
+      ? `level_icons/level_${String(level).padStart(3, '0')}.png` : '' };
+}
+function refreshLevel(u) {
+  const info = levelOf(u);
+  u.lifetimeGiftCoinSent = Math.max(u.lifetimeGiftCoinSent || 0, info.total);
+  u.levelUnlocked = Math.max(u.levelUnlocked || 0, info.level);
+  u.level = info.level;
+  return info;
+}
 function receivedGiftCoin(u) {
   return (db.giftLog || []).reduce((sum, g) =>
     g.receiverId === u.id ? sum + (g.coinValue || 0) : sum, 0);
+}
+// Badge logo (user ke bheje 8 clear PNG, CP cancel): Admin Panel
+// se ID search karke lagta/hatta hai, profile/comment/leaderboard
+// me level ke saamne dikhta hai.
+const BADGE_LOGOS = {
+  'best-chit-chat-host': 'BEST CHIT CHAT HOST',
+  'best-gaming-host': 'BEST GAMING HOST',
+  'best-gamer': 'BEST GAMER',
+  'best-user': 'BEST USER',
+  'best-host': 'BEST HOST',
+  'room-owner': 'ROOM OWNER',
+  'official': 'OFFICIAL',
+  'agency-owner': 'AGENCY OWNER',
+};
+function badgeLogoOf(u) {
+  const id = (u && u.badgeLogo) || '';
+  return BADGE_LOGOS[id] ? id : '';
 }
 function badgeFor(u) {
   const total = receivedGiftCoin(u);
@@ -1165,6 +2078,54 @@ function isBlockedEither(a, b) {
   return ((bl[a.id] || []).includes(b.id)) ||
     ((bl[b.id] || []).includes(a.id));
 }
+// CP / Best Friend (user 2026-12-24): exchange request dusra
+// accept kare tabhi relation banta hai, exchange date save hoti
+// hai. Ek ID ka ek CP aur ek Best Friend hi ho sakta hai.
+const RELATION_KINDS = ['cp', 'best_friend'];
+// User 2026-12-25: accept par bhejne wale se 50,000 Coin,
+// reject par 25,000 Coin katega. Relation 10 din rahega,
+// fir dono ID se apne aap hat jayega.
+const RELATION_ACCEPT_COIN = 50000;
+const RELATION_REJECT_COIN = 25000;
+const RELATION_DAYS = 10;
+function relationExpiry(rel) {
+  if (rel.expiresAt) return Date.parse(rel.expiresAt);
+  const created = Date.parse(rel.createdAt || '');
+  return Number.isFinite(created)
+    ? created + RELATION_DAYS * 24 * 60 * 60 * 1000 : NaN;
+}
+function pruneExpiredRelations() {
+  if (!Array.isArray(db.relations)) return;
+  const before = db.relations.length;
+  db.relations = db.relations.filter((r) => {
+    const expiry = relationExpiry(r);
+    return !Number.isFinite(expiry) || expiry > Date.now();
+  });
+  if (db.relations.length !== before) saveDb();
+}
+function relationOf(u, kind) {
+  if (!u) return null;
+  pruneExpiredRelations();
+  const rel = (db.relations || []).find((r) => r.kind === kind &&
+    (r.userA === u.id || r.userB === u.id));
+  if (!rel) return null;
+  const partner = userById(rel.userA === u.id ? rel.userB : rel.userA);
+  if (!partner) return null;
+  const expiry = relationExpiry(rel);
+  return {
+    kind, partnerId: partner.id, partnerFunId: partner.funId || '',
+    partnerName: partner.name || '', partnerAvatarUrl: partner.avatarUrl || '',
+    date: rel.date || '', createdAt: rel.createdAt || '',
+    expiresAt: Number.isFinite(expiry) ? new Date(expiry).toISOString() : '',
+  };
+}
+function relationDateDubai() {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Dubai', day: '2-digit', month: '2-digit', year: 'numeric',
+  }).formatToParts(new Date());
+  const g = (t) => parts.find((x) => x.type === t).value;
+  return `${g('day')}.${g('month')}.${g('year')}`;
+}
 function pubUser(u, own, viewer) {
   if (!u) return null;
   const priv = privacyOf(u);
@@ -1175,13 +2136,17 @@ function pubUser(u, own, viewer) {
   const canPrivate = isOwn || !priv.locked || mutual;
   const show = (flag) => isOwn || (canPrivate && flag);
   const badge = badgeFor(u);
+  const lvl = refreshLevel(u);
   return {
     id: u.id, funId: u.funId, name: u.name, handle: u.handle || '',
     bio: canPrivate ? (u.bio || '') : '',
     avatarUrl: u.avatarUrl || '',
     coverUrl: canPrivate ? (u.coverUrl || '') : '',
-    level: u.level || 1, vipLevel: u.vipLevel || 0, isPro: !!u.isPro,
+    level: lvl.level, levelIcon: lvl.icon,
+    levelCoinSent: lvl.total, levelNextNeed: lvl.nextNeed,
+    vipLevel: u.vipLevel || 0, isPro: !!u.isPro,
     isAgency: !!u.isAgency, agencyName: u.agencyName || '',
+    agencyId: u.agencyId || '', joinedAgencyName: u.joinedAgencyName || '',
     equippedBubbleId: u.equippedBubbleId || '',
     gender: show(priv.showGender) ? (u.gender || '') : '',
     birthday: show(priv.showBirthday) ? (u.birthday || '') : '',
@@ -1190,6 +2155,12 @@ function pubUser(u, own, viewer) {
     language: show(priv.showLanguage) ? (u.language || '') : '',
     locked: priv.locked,
     badge: badge.label, badgeColor: badge.color,
+    badgeLogo: badgeLogoOf(u),
+    badgeLogoName: BADGE_LOGOS[badgeLogoOf(u)] || '',
+    badgeLogoIcon: badgeLogoOf(u)
+      ? `badge_logos/${badgeLogoOf(u)}.png` : '',
+    cp: relationOf(u, 'cp'),
+    bestFriend: relationOf(u, 'best_friend'),
     followersCount: db.users
       .filter((x) => (x.following || []).includes(u.id)).length,
     followingCount: (u.following || []).length,
@@ -1201,7 +2172,8 @@ function pubUser(u, own, viewer) {
     ...(isOwn ? { email: u.email || '', status: accountStatus(u),
       createdAt: u.createdAt || '', privacy: priv,
       receivedGiftCoin: badge.receivedGiftCoin,
-      deleteRequestedAt: u.deleteRequestedAt || '' } : {}),
+      deleteRequestedAt: u.deleteRequestedAt || '',
+      ...inviteStats(u) } : {}),
   };
 }
 function balance(u) {
@@ -1226,12 +2198,13 @@ function findOrCreateUser({ email, name, avatarUrl, googleSub }) {
       email: email || '', googleSub: googleSub || '',
       name: name || 'Fun Chat User', handle: '', bio: '',
       avatarUrl: avatarUrl || '', coverUrl: '',
-      level: 1, vipLevel: 0, coin: 0, diamond: 0, gems: 0,
+      level: 0, levelUnlocked: 0, lifetimeGiftCoinSent: 0,
+      vipLevel: 0, coin: 0, diamond: 0, gems: 0,
       following: [], inventory: [], dailyDay: 0, dailyDate: '',
       banned: false, banType: '', banReason: '', banExpiresAt: '',
       handleChangedAt: '', handleHistory: [], deleteRequestedAt: '',
       gender: '', birthday: '', country: '', language: '', privacy: {},
-      isAgency: false, agencyName: '', createdAt: now(),
+      isAgency: false, agencyName: '', agencyId: '', joinedAgencyName: '', createdAt: now(),
     };
     db.users.push(u);
   } else {
@@ -1276,7 +2249,7 @@ function newRoom(host, name, hashtag) {
       isCohost: i === 1,
     })),
     chat: [], battle: null,
-    treasure: { currentBox: 1, filledCoin: 0, fillCost: 1000, bursts: [] },
+    treasure: { currentBox: 1, filledCoin: 0, fillCost: 10000, bursts: [] },
     music: { playing: false, volume: 50, currentIndex: 0, queue: [] },
     createdAt: now(),
   };
@@ -1291,8 +2264,38 @@ function newRoom(host, name, hashtag) {
 // me seat 13-14 apne aap jud jayegi, warna 6v6 battle ki blue
 // team ki aakhri 2 seat server par hoti hi nahi thi aur un par
 // gift count nahi hota tha.
+// Treasure box target (user 2026-12-24): Box 1 = 10,000 Coin,
+// Box 2 = 20,000, aise hi har box 10,000 badh kar Box 10 =
+// 100,000. Box 10 ke baad chakkar wapas Box 1 se. Purane room
+// (1,000/2,000... wala target, ya Box 11-20) yahi se naye
+// hisaab par aa jate hain, bhara hua coin aur claim bacha rehta hai.
+function treasureTarget(boxNo) { return 10000 * boxNo; }
+function normalizeTreasure(room) {
+  if (!room.treasure || typeof room.treasure !== 'object') {
+    room.treasure = { currentBox: 1, filledCoin: 0, fillCost: 10000, bursts: [] };
+  }
+  const t = room.treasure;
+  const box = parseInt(t.currentBox, 10);
+  t.currentBox = Number.isFinite(box) && box >= 1
+    ? ((box - 1) % 10) + 1 : 1;
+  t.filledCoin = Math.max(0, parseInt(t.filledCoin, 10) || 0);
+  t.bursts = Array.isArray(t.bursts) ? t.bursts : [];
+  t.fillCost = treasureTarget(t.currentBox);
+  // Purane hisaab se bhara coin naye target se zyada ho gaya ho
+  // to box bhar kar claim ke liye khul jayega, coin gayab nahi hoga.
+  while (t.filledCoin >= t.fillCost) {
+    t.filledCoin -= t.fillCost;
+    t.bursts.push({
+      burstId: uid(), boxNo: t.currentBox, roomId: room.id, claimedBy: [],
+    });
+    t.currentBox = (t.currentBox % 10) + 1;
+    t.fillCost = treasureTarget(t.currentBox);
+  }
+  return t;
+}
 function ensureSeats(room) {
   if (!room) return room;
+  normalizeTreasure(room);
   room.moderators = room.moderators || [];
   room.cohosts = room.cohosts || [];
   room.bans = room.bans || [];
@@ -1493,11 +2496,87 @@ function battleSide(roomId) {
     hostName: host ? host.name : '',
     hostAvatarUrl: (host && host.avatarUrl) || room.avatarUrl || '',
     monthlyRank: monthlyRoomRank(room.id),
+    roomName: room.name || '',
   };
+}
+// Battle me gifting karne wale ka naam/DP/coin — result popup ki
+// top gifters list ke liye. Side A = scoreA wali taraf, B = scoreB.
+function addBattleGifter(b, side, sender, coin, room) {
+  if (!side || !sender) return;
+  const key = side === 'B' ? 'giftersB' : 'giftersA';
+  b[key] = b[key] || {};
+  const row = b[key][sender.id] || {
+    userId: sender.id, name: sender.name,
+    avatarUrl: sender.avatarUrl || '', coin: 0,
+    roomId: room ? room.id : '', roomName: room ? room.name : '',
+  };
+  row.name = sender.name;
+  row.avatarUrl = sender.avatarUrl || '';
+  row.coin += coin;
+  if (room) { row.roomId = room.id; row.roomName = room.name; }
+  b[key][sender.id] = row;
+}
+function battleGifters(map) {
+  return Object.values(map || {})
+    .sort((x, y) => y.coin - x.coin).slice(0, 10);
+}
+// Battle ke dauran har ID ko mila gift coin ka kul hisaab
+// (user 2026-12-25): jis ID par gift lage, usi ID/seat ke paas
+// itne coin dikhenge. Server hi ginata hai — client ka bheja
+// number kabhi nahi mana jata. Normal + luxury + lucky, teeno
+// ka pura gift coin (price x qty) judta hai, lucky return/gems
+// se hisaab nahi badalta. ALL gift me app har recipient ko alag
+// bhejta hai, isliye har ID par apna coin jud jata hai.
+function ensureBattleReceived(b) {
+  if (b.receivedByUser && typeof b.receivedByUser === 'object' &&
+      !Array.isArray(b.receivedByUser)) return b.receivedByUser;
+  // Purana chalta battle (is hisaab se pehle shuru hua): pehle
+  // ke battle gift giftLog se bhar do, coin gayab na ho.
+  const map = {};
+  const ends = Date.parse(b.endsAt);
+  const mins = parseInt(b.durationMinutes, 10) || 0;
+  const start = Number.isNaN(ends) ? 0 : ends - mins * 60000;
+  for (const g of db.giftLog || []) {
+    if (!g.battleGift) continue;
+    if (g.roomId !== b.roomAId && g.roomId !== b.roomBId) continue;
+    const at = Date.parse(g.createdAt);
+    if (Number.isNaN(at) || at < start ||
+        (!Number.isNaN(ends) && at > ends)) continue;
+    const receiver = userById(g.receiverId);
+    const row = map[g.receiverId] || {
+      userId: g.receiverId, name: receiver ? receiver.name : '',
+      coin: 0, roomId: g.roomId,
+    };
+    row.coin += g.coinValue || 0;
+    map[g.receiverId] = row;
+  }
+  b.receivedByUser = map;
+  return map;
+}
+function addBattleReceived(b, receiver, coin, room) {
+  const map = ensureBattleReceived(b);
+  const row = map[receiver.id] || {
+    userId: receiver.id, name: receiver.name, coin: 0,
+    roomId: room ? room.id : '',
+  };
+  row.name = receiver.name;
+  row.coin += coin;
+  if (room) row.roomId = room.id;
+  map[receiver.id] = row;
+  return row.coin;
+}
+// Sirf is room ki ID ka hisaab app ko jayega — dusre room battle
+// me dusri taraf ki ID is room ki seat par dikhti hi nahi.
+function battleReceivedList(b, roomId) {
+  return Object.values(ensureBattleReceived(b))
+    .filter((row) => !roomId || row.roomId === roomId)
+    .sort((x, y) => y.coin - x.coin);
 }
 function finishBattle(b) {
   if (!b || b.status !== 'active') return b;
+  ensureBattleReceived(b);
   b.status = 'finished';
+  b.finishedAt = now();
   if (b.mode === 'every_user') {
     const rows = Object.values(b.userScores || {})
       .sort((x, y) => y.score - x.score);
@@ -1537,9 +2616,14 @@ function battleForRoom(room) {
     opponentRoomId: swapped ? b.roomAId : b.opponentRoomId,
     opponentRoomName: swapped ? b.roomAName : b.opponentRoomName,
     leftHostName: left.hostName, leftHostAvatarUrl: left.hostAvatarUrl,
-    leftMonthlyRank: left.monthlyRank,
+    leftMonthlyRank: left.monthlyRank, leftRoomName: left.roomName,
     rightHostName: right.hostName, rightHostAvatarUrl: right.hostAvatarUrl,
-    rightMonthlyRank: right.monthlyRank,
+    rightMonthlyRank: right.monthlyRank, rightRoomName: right.roomName,
+    // Apni taraf ke gifters hamesha giftersA me (dusre room ko swap).
+    giftersA: battleGifters(swapped ? b.giftersB : b.giftersA),
+    giftersB: battleGifters(swapped ? b.giftersA : b.giftersB),
+    // Har ID ko is battle me mila kul gift coin (seat par dikhega).
+    receivedByUser: battleReceivedList(b, room.id),
   };
 }
 
@@ -1573,7 +2657,9 @@ function readBody(req) {
     let raw = ''; let tooBig = false;
     req.on('data', (c) => {
       raw += c;
-      if (raw.length > 1600000) { tooBig = true; raw = ''; }
+      // 2.6MB: report photo saboot (1.5MB photo = ~2MB base64)
+      // bhi aa jaye, usse bada request band.
+      if (raw.length > 2600000) { tooBig = true; raw = ''; }
     });
     req.on('end', () => {
       if (tooBig) return resolve({ __tooBig: true });
@@ -1609,7 +2695,8 @@ function rankRows(scoreByUser) {
     .map((x, i) => ({
       rank: i + 1, userId: x.user.id, funId: x.user.funId,
       name: x.user.name, avatarUrl: x.user.avatarUrl || '',
-      level: x.user.level || 1, score: x.score,
+      level: levelOf(x.user).level, score: x.score,
+      badgeLogo: badgeLogoOf(x.user),
     }));
 }
 function giftScores(filter) {
@@ -1702,18 +2789,20 @@ const server = http.createServer(async (req, res) => {
     // 01..05 aur audio_emoji_3d ke 50 animated GIF (Love 01..20,
     // Kiss/Angry/Fight 01..10) — koi aur file nahi khulti.
     const frameAsset = pathName.match(
-      /^\/assets\/(vip_frames\/VIP_Frame_(?:0[1-9]|1[0-9]|20)\.png|frames_30\/(?:Flower\/Frame_Flower_(?:0[1-9]|10)|Love\/Frame_Love_(?:0[1-9]|10)|CuteAnimal\/Frame_CuteAnimal_0[1-5]|Fire\/Frame_Fire_0[1-5])\.png|chat_bubbles_premium\/(?:Flower\/Flower_(?:0[1-9]|10)|Love\/Love_(?:0[1-9]|10)|CuteAnimal\/CuteAnimal_0[1-5]|Fire\/Fire_0[1-5])\.png|audio_emoji_3d\/(?:Love\/Love_(?:0[1-9]|1[0-9]|20)|Kiss\/Kiss_(?:0[1-9]|10)|Angry\/Angry_(?:0[1-9]|10)|Fight\/Fight_(?:0[1-9]|10))\.gif|gifts_luxury\/(?:diwali_diya|holi_thali|rakhi|eid_lantern|christmas_tree|pongal_pot|onam_boat|durga_puja|ganesh|lohri|army_helmet|army_tank|fighter_jet|navy_ship|army_medal|parachute_soldier|army_truck|army_helicopter|flag_salute|amar_jawan|red_saree|lehenga_choli|evening_gown|salwar_suit|bridal_dress|cocktail_dress|anarkali_dress|party_frock|silk_saree|princess_gown|pink_rose_teddy|princess_teddy|royal_teddy|angel_teddy|balloon_teddy|couple_ring|heart_lock|couple_heart|couple_mugs|wedding_couple)\.png|gifts_20\/(?:rose|heart|crown|car|rocket|castle|diamond|perfume|watch|handbag|ring|necklace|sunglasses|champagne|gift_box|lipstick|heel|wallet|key|suitcase)\.png)$/);
+      /^\/assets\/(vip_frames\/VIP_Frame_(?:0[1-9]|1[0-9]|20)\.png|frames_30\/(?:Flower\/Frame_Flower_(?:0[1-9]|10)|Love\/Frame_Love_(?:0[1-9]|10)|CuteAnimal\/Frame_CuteAnimal_0[1-5]|Fire\/Frame_Fire_0[1-5])\.png|chat_bubbles_premium\/(?:Flower\/Flower_(?:0[1-9]|10)|Love\/Love_(?:0[1-9]|10)|CuteAnimal\/CuteAnimal_0[1-5]|Fire\/Fire_0[1-5])\.png|audio_emoji_3d\/(?:Love\/Love_(?:0[1-9]|1[0-9]|20)|Kiss\/Kiss_(?:0[1-9]|10)|Angry\/Angry_(?:0[1-9]|10)|Fight\/Fight_(?:0[1-9]|10))\.gif|gifts_luxury\/(?:diwali_diya|holi_thali|rakhi|eid_lantern|christmas_tree|pongal_pot|onam_boat|durga_puja|ganesh|lohri|army_helmet|army_tank|fighter_jet|navy_ship|army_medal|parachute_soldier|army_truck|army_helicopter|flag_salute|amar_jawan|red_saree|lehenga_choli|evening_gown|salwar_suit|bridal_dress|cocktail_dress|anarkali_dress|party_frock|silk_saree|princess_gown|pink_rose_teddy|princess_teddy|royal_teddy|angel_teddy|balloon_teddy|couple_ring|heart_lock|couple_heart|couple_mugs|wedding_couple)\.png|level_icons\/level_(?:00[1-9]|0[1-9][0-9]|100)\.png|badge_logos\/(?:best-chit-chat-host|best-gaming-host|best-gamer|best-user|best-host|room-owner|official|agency-owner)\.png|relation_assets\/(?:cp-popup|cp-profile|best-friend-popup|best-friend-profile)\.webp|gifts_lucky\/(?:normal-lucky-clover-coin|normal-lucky-dice|normal-lucky-horseshoe|normal-lucky-red-envelope|normal-fortune-cat|normal-golden-lucky-egg|normal-treasure-chest|normal-magic-lamp|normal-lucky-star-wand|normal-jade-coin-charm|luxury-golden-dragon-pearl|luxury-golden-phoenix|luxury-royal-peacock|luxury-golden-lion-king|luxury-golden-elephant|luxury-crystal-castle|luxury-luxury-yacht|luxury-luxury-sports-car|luxury-private-jet|luxury-diamond-crown|luxury-ruby-necklace|luxury-emerald-ring|luxury-golden-trophy|luxury-money-tree|luxury-crystal-palace|luxury-rainbow-unicorn|luxury-golden-rocket|luxury-diamond-watch|luxury-champagne-tower|luxury-golden-lucky-key)\.png|gifts_20\/(?:rose|heart|crown|car|rocket|castle|diamond|perfume|watch|handbag|ring|necklace|sunglasses|champagne|gift_box|lipstick|heel|wallet|key|suitcase)\.png)$/);
     if (frameAsset && method === 'GET') {
       const file = path.join(__dirname, ...frameAsset[1].split('/'));
       try {
         const data = fs.readFileSync(file);
         const isGif = frameAsset[1].endsWith('.gif');
         res.writeHead(200, {
-          'Content-Type': isGif ? 'image/gif' : 'image/png',
+          'Content-Type': isGif ? 'image/gif'
+            : frameAsset[1].endsWith('.webp') ? 'image/webp' : 'image/png',
           // Audio Emoji GIF badalte nahi — 7 din cache, dobara
           // khulne par turant dikhenge.
-          'Cache-Control': isGif
-            ? 'public, max-age=604800' : 'public, max-age=86400',
+          'Cache-Control': frameAsset[1].startsWith('level_icons/') || frameAsset[1].startsWith('badge_logos/') || frameAsset[1].startsWith('relation_assets/')
+            ? 'public, max-age=31536000, immutable'
+            : isGif ? 'public, max-age=604800' : 'public, max-age=86400',
           'Access-Control-Allow-Origin': CORS_ORIGIN,
         });
         return res.end(data);
@@ -1771,6 +2860,8 @@ const server = http.createServer(async (req, res) => {
         return err(res, 403, 'This device already has 2 accounts. Please use one of them.');
       }
       auditLog(user.id, 'login_google', user.id, null, devId ? 'device' : 'no-device');
+      claimInvite(user, body.inviteCode || body.code);
+      touchInviteeActivity(user);
       return send(res, 200, issueTokens(user, devId));
     }
     if (pathName === '/api/auth/email-otp/request' && method === 'POST') {
@@ -1835,6 +2926,8 @@ const server = http.createServer(async (req, res) => {
         return err(res, 403, 'This device already has 2 accounts. Please use one of them.');
       }
       auditLog(user.id, 'login_otp', user.id, null, devId ? 'device' : 'no-device');
+      claimInvite(user, body.inviteCode || body.code);
+      touchInviteeActivity(user);
       return send(res, 200, issueTokens(user, devId));
     }
     if (pathName === '/api/auth/refresh' && method === 'POST') {
@@ -1892,8 +2985,42 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ---------- Me / wallet ----------
+    // Invite: apna code/link + kitna invite, kitna coin mila.
+    if (pathName === '/api/me/invites' && method === 'GET') {
+      if (!needAuth()) return;
+      payInviteDay1s();
+      touchInviteeActivity(me);
+      const items = (db.inviteRecords || [])
+        .filter((r) => r.inviterId === me.id)
+        .slice().reverse().map((r) => {
+          migrateInviteRecord(r);
+          const u = db.users.find((x) => x.id === r.inviteeId);
+          return { id: r.id, name: u ? u.name : '', funId: u ? u.funId : '',
+            avatarUrl: u ? (u.avatarUrl || '') : '', coin: r.coin || 0,
+            totalEarned: r.totalEarned || 0,
+            totalPending: r.totalPending || 0,
+            milestones: r.milestones,
+            status: r.status, createdAt: r.createdAt };
+        });
+      return send(res, 200, { ok: true, ...inviteStats(me), items });
+    }
+    // Naya user pehli baar code lagaye (app deep link se bhejta hai).
+    if (pathName === '/api/invite/claim' && method === 'POST') {
+      if (!needAuth()) return;
+      if (rateLimited(`invite:${me.id}`, 10, 3600000)) {
+        return err(res, 429, 'Too many tries. Please wait.');
+      }
+      const rec = claimInvite(me, body.code || body.inviteCode);
+      if (!rec) touchInviteeActivity(me);
+      return send(res, 200, { ok: true, claimed: !!rec,
+        status: rec ? rec.status : '',
+        milestones: rec ? rec.milestones : [],
+        schedule: inviteSchedule() });
+    }
     if (pathName === '/api/me' && method === 'GET') {
       if (!needAuth()) return;
+      // App active: invite Day3/Day5 due ho to inviter ko turant.
+      touchInviteeActivity(me);
       return send(res, 200, { user: pubUser(me, true),
         balance: balance(me), snapshot: accountSnapshot(me) });
     }
@@ -1943,7 +3070,10 @@ const server = http.createServer(async (req, res) => {
       if (snap.birthday) me.birthday = snap.birthday;
       if (snap.country) me.country = snap.country;
       if (snap.language) me.language = snap.language;
-      if (snap.level) me.level = snap.level;
+      if (snap.level) { me.level = snap.level;
+        me.levelUnlocked = Math.max(me.levelUnlocked || 0, snap.level); }
+      if (snap.lifetimeGiftCoinSent) me.lifetimeGiftCoinSent =
+        Math.max(me.lifetimeGiftCoinSent || 0, snap.lifetimeGiftCoinSent);
       if (snap.vipLevel) me.vipLevel = snap.vipLevel;
       me.restoredAt = now();
       if (snap.coin > 0) {
@@ -2178,6 +3308,103 @@ const server = http.createServer(async (req, res) => {
         coin, frame: coin === 0, cycleDay: me.dailyDay, balance: balance(me),
       });
     }
+// Ludo free inaam (owner faisla): 1st 5,000 / 2nd 2,000 Coin.
+    // Ludo abhi same-device local game hai, isliye result client
+    // bhejta hai aur server usi par bharosa karta hai — isiliye
+    // sakht limit: ek match ek user ek baar, ek match me ek hi
+    // 1st aur ek hi 2nd (sab users me), din me zyada se zyada
+    // 10 match aur 30,000 Coin, ghante me 20 try.
+    if (pathName === '/api/ludo/reward' && method === 'POST') {
+      if (!needAuth()) return;
+      const matchId = String(body.matchId || '').trim();
+      const place = Number(body.place);
+      if (!/^[A-Za-z0-9_-]{8,80}$/.test(matchId)) {
+        return err(res, 400, 'Match ID sahi nahi hai.');
+      }
+      if (place !== 1 && place !== 2) {
+        return err(res, 400, 'Place sirf 1 ya 2 hoga.');
+      }
+      if (rateLimited(`ludo:${me.id}`, 20, 3600000)) {
+        return err(res, 429, 'Bahut zyada try. Thoda ruko.');
+      }
+      db.ludoRewards = db.ludoRewards || [];
+      const mine = db.ludoRewards.find((r) =>
+        r.userId === me.id && r.matchId === matchId);
+      if (mine) {
+        return send(res, 200, { ok: true, alreadyClaimed: true,
+          matchId, place: mine.place, coin: mine.coin,
+          balance: balance(me) });
+      }
+      const samePlace = db.ludoRewards.find((r) =>
+        r.matchId === matchId && r.place === place);
+      if (samePlace) {
+        return err(res, 409,
+          'Is match ki ye place pehle hi claim ho chuki hai.');
+      }
+      const today = dubaiDate();
+      const todayMine = db.ludoRewards.filter((r) =>
+        r.userId === me.id && r.date === today);
+      const coin = place === 1 ? 5000 : 2000;
+      if (todayMine.length >= 10 ||
+          todayMine.reduce((a, r) => a + r.coin, 0) + coin > 30000) {
+        return err(res, 429,
+          'Aaj ka Ludo inaam limit poora ho gaya. Kal fir khelo.');
+      }
+      const rec = { id: uid(), userId: me.id, matchId, place, coin,
+        date: today, createdAt: now() };
+      db.ludoRewards.push(rec);
+      changeCoin(me, coin, 'LUDO_REWARD',
+        `Ludo free reward place ${place}`, '', matchId);
+      saveDb();
+      return send(res, 200, { ok: true, alreadyClaimed: false,
+        matchId, place, coin, balance: balance(me) });
+    }
+    // Coin Chest: status (asli progress) + claim (sirf
+    // server-verified complete par, din/task/step ek baar).
+    if (pathName === '/api/coin-chest' && method === 'GET') {
+      if (!needAuth()) return;
+      return send(res, 200, coinChestStatus(me));
+    }
+    if (pathName === '/api/coin-chest/claim' && method === 'POST') {
+      if (!needAuth()) return;
+      const chestId = String(body.chestId || '').trim();
+      if (!/^[a-z0-9_]{3,60}$/.test(chestId)) {
+        return err(res, 400, 'Chest ID sahi nahi hai.');
+      }
+      if (rateLimited(`chest:${me.id}`, 30, 3600000)) {
+        return err(res, 429, 'Bahut zyada try. Thoda ruko.');
+      }
+      const status = coinChestStatus(me);
+      const units = [...status.chests,
+        ...status.tasks.flatMap((t) => t.steps.map((st) =>
+          ({ ...st, verified: t.verified, progress: t.progress })))];
+      const unit = units.find((u) => u.chestId === chestId);
+      if (!unit) return err(res, 404, 'Ye chest nahi mila.');
+      if (!unit.verified) {
+        return err(res, 400,
+          'Ye chest abhi server se connected nahi hai, claim band hai.');
+      }
+      if (unit.claimed) {
+        const prev = (db.coinChestClaims || []).find((c) =>
+          c.userId === me.id && c.chestId === chestId &&
+          c.date === status.date);
+        return send(res, 200, { ok: true, alreadyClaimed: true,
+          chestId, coin: prev ? prev.coin : unit.coin,
+          balance: balance(me) });
+      }
+      if (!unit.complete) {
+        return err(res, 400,
+          `Task poora nahi hai. Progress ${unit.progress}/${unit.target}.`);
+      }
+      db.coinChestClaims = db.coinChestClaims || [];
+      db.coinChestClaims.push({ id: uid(), userId: me.id, chestId,
+        coin: unit.coin, date: status.date, createdAt: now() });
+      changeCoin(me, unit.coin, 'COIN_CHEST',
+        `Coin Chest ${chestId}`, '', `${chestId}:${status.date}`);
+      saveDb();
+      return send(res, 200, { ok: true, alreadyClaimed: false,
+        chestId, coin: unit.coin, balance: balance(me) });
+    }
     if (pathName === '/api/me/received-gifts' && method === 'GET') {
       if (!needAuth()) return;
       const by = {};
@@ -2300,7 +3527,11 @@ const server = http.createServer(async (req, res) => {
         return err(res, 400, 'Not enough coins. No coins were deducted.');
       }
       const selfGift = receiver.id === me.id;
-      const lucky = body.lucky === true;
+      // Lucky catalog wala gift sirf Lucky system se jayega.
+      // Probability set/enabled na ho to coin katauti bilkul
+      // nahi — normal gift bana kar bhi nahi bhej sakte.
+      const isLuckyGift = String(gift.category || '').startsWith('lucky_');
+      const lucky = body.lucky === true || isLuckyGift;
       let returnedCoins = 0;
       let gemsCredit = total * 10;
       let luckyResult = null;
@@ -2351,6 +3582,8 @@ const server = http.createServer(async (req, res) => {
       const room = giftRoom;
       if (room && !room.firstGiftAt) room.firstGiftAt = now();
       let battleGift = false;
+      let battleReceivedCoin = 0;
+      let giftBattleId = '';
       if (room) {
         room.treasure.filledCoin += total;
         while (room.treasure.filledCoin >= room.treasure.fillCost) {
@@ -2360,17 +3593,22 @@ const server = http.createServer(async (req, res) => {
             roomId: room.id, claimedBy: [],
           });
           room.treasure.currentBox =
-            (room.treasure.currentBox % 20) + 1;
-          room.treasure.fillCost = 1000 * room.treasure.currentBox;
+            (room.treasure.currentBox % 10) + 1;
+          room.treasure.fillCost =
+            treasureTarget(room.treasure.currentBox);
         }
         if (room.battle && room.battle.status === 'active' &&
             Date.parse(room.battle.endsAt) >= Date.now()) {
           battleGift = true;
           const b = room.battle;
           const seat = room.seats.find((s) => s.userId === receiver.id);
+          // Gift kis taraf count hoga — wahi taraf gifter bhi judega.
+          let side = null;
           if (b.mode === 'other_room') {
-            if (room.id === b.roomAId) b.scoreA += total;
-            else if (room.id === b.roomBId) b.scoreB += total;
+            if (room.id === b.roomAId) side = 'A';
+            else if (room.id === b.roomBId) side = 'B';
+            if (side === 'A') b.scoreA += total;
+            else if (side === 'B') b.scoreB += total;
             // Dono room ek hi battle object dekhte hain.
             for (const r of db.rooms) {
               if (r.id === b.roomAId || r.id === b.roomBId) r.battle = b;
@@ -2379,6 +3617,7 @@ const server = http.createServer(async (req, res) => {
             // Coin battle me count hoga chahe gift kisi ko bhi jaye —
             // Host ko bheja gift gayab nahi hoga.
             if (seat) {
+              side = 'A';
               b.userScores = b.userScores || {};
               const row = b.userScores[receiver.id] ||
                 { userId: receiver.id, name: receiver.name, score: 0 };
@@ -2396,26 +3635,41 @@ const server = http.createServer(async (req, res) => {
               // Host/Co-Host battle seat se bahar hai, lekin unko
               // bheja gift host side (scoreA) me count hoga —
               // coin battle me gayab nahi hoga.
-              b.scoreA += total;
+              side = 'A';
             } else {
               const guestNo = seat.seatNo - 2;
-              if (guestNo <= size) b.scoreA += total;
-              else if (guestNo <= size * 2) b.scoreB += total;
+              if (guestNo <= size) side = 'A';
+              else if (guestNo <= size * 2) side = 'B';
             }
+            if (side === 'A') b.scoreA += total;
+            else if (side === 'B') b.scoreB += total;
           } else {
             // Bina seat wale user ko gift bhi host side count.
+            side = 'A';
             b.scoreA += total;
           }
+          addBattleGifter(b, side, me, total, room);
+          // Jis ID ko gift mila, usi ID ka kul coin badha —
+          // mode/side jo bhi ho, Host/Co-Host samet sab par.
+          battleReceivedCoin =
+            addBattleReceived(b, receiver, total, room);
+          giftBattleId = b.id;
         }
       }
+      me.lifetimeGiftCoinSent =
+        Math.max(me.lifetimeGiftCoinSent || 0, sentGiftCoin(me)) + total;
+      const lvlAfter = refreshLevel(me);
       db.giftLog.push({
         id: uid(), senderId: me.id, receiverId: receiver.id,
         giftId: gift.id, giftName: gift.name, qty, coinValue: total,
         roomId: body.roomId || '', battleGift, createdAt: now(),
       });
       const giftOut = { ok: true, balance: balance(me),
+        battleGift, battleId: giftBattleId, battleReceivedCoin,
         selfGift, lucky, luckyResult, returnedCoins, gemsCredit,
-        receiverGems: receiver.gems || 0 };
+        receiverGems: receiver.gems || 0,
+        level: lvlAfter.level, levelIcon: lvlAfter.icon,
+        levelCoinSent: lvlAfter.total, levelNextNeed: lvlAfter.nextNeed };
       idemPut(req, `gift:${me.id}`, 200, giftOut);
       saveDb();
       return send(res, 200, giftOut);
@@ -2662,6 +3916,13 @@ const server = http.createServer(async (req, res) => {
         // Comment limit 150 character (user 2026-12-24).
         const text = String(body.body || '').trim().slice(0, 150);
         if (!text) return err(res, 400, 'Message is empty.');
+        // Dusri application/site ka link chatroom me kaam nahi
+        // karega — sirf Fun Chat ke apne link (invite/room) chalenge.
+        if (!/^\[(sticker|emoji|audio-emoji|gift-fly|hindi-sticker):/.test(text) &&
+            hasForeignLink(text)) {
+          return err(res, 403,
+            'Only Fun Chat links work in the chatroom.');
+        }
         const msg = { id: uid(), userId: me.id, body: text, createdAt: now() };
         // Equip wala chat bubble comment ke sath jayega taaki
         // dusre user ko bhi wahi bubble + comment dikhe.
@@ -2827,7 +4088,8 @@ const server = http.createServer(async (req, res) => {
           id: uid(), status: 'active', mode,
           teamSize: mode === 'team' ? teamSize : null,
           durationMinutes: minutes,
-          scoreA: 0, scoreB: 0, userScores: {},
+          scoreA: 0, scoreB: 0, userScores: {}, giftersA: {}, giftersB: {},
+          receivedByUser: {},
           roomAId: room.id, roomAName: room.name,
           roomBId: opponent ? opponent.id : null,
           roomBName: opponent ? opponent.name : null,
@@ -2990,6 +4252,134 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { ok: true });
       }
     }
+    // CP / Best Friend exchange: request bhejo, dusra accept kare
+    // tab relation + exchange date (Asia/Dubai) save hogi.
+    const relReqMatch = pathName.match(
+      /^\/api\/users\/([^/]+)\/relation-request$/);
+    if (relReqMatch && method === 'POST') {
+      if (!needAuth()) return;
+      const target = userById(relReqMatch[1]);
+      const kind = String(body.kind || '');
+      if (!target) return err(res, 404, 'User not found.');
+      if (!RELATION_KINDS.includes(kind)) {
+        return err(res, 400, 'Wrong relation type.');
+      }
+      if (target.id === me.id) {
+        return err(res, 400, 'You cannot send this request to yourself.');
+      }
+      if (isBlockedEither(me, target)) {
+        return err(res, 403, 'You cannot send this request to this user.');
+      }
+      if (relationOf(me, kind)) {
+        return err(res, 400, kind === 'cp'
+          ? 'You already have a CP.' : 'You already have a Best Friend.');
+      }
+      if (relationOf(target, kind)) {
+        return err(res, 400, kind === 'cp'
+          ? 'This user already has a CP.'
+          : 'This user already has a Best Friend.');
+      }
+      if ((me.coin || 0) < RELATION_ACCEPT_COIN) {
+        return err(res, 400,
+          'Not enough coins. You need 50,000 coins to send this request.');
+      }
+      db.relationRequests = db.relationRequests || [];
+      let req = db.relationRequests.find((r) => r.kind === kind &&
+        r.fromId === me.id && r.toId === target.id);
+      if (!req) {
+        if (db.relationRequests.some((r) => r.kind === kind &&
+            r.fromId === target.id && r.toId === me.id)) {
+          return err(res, 400,
+            'This user already sent you this request. Please accept it from your profile.');
+        }
+        req = { id: uid(), kind, fromId: me.id, toId: target.id,
+          createdAt: now() };
+        db.relationRequests.push(req);
+        saveDb();
+      }
+      return send(res, 200, { ok: true, status: 'pending', request: req,
+        acceptCoin: RELATION_ACCEPT_COIN, rejectCoin: RELATION_REJECT_COIN });
+    }
+    if (pathName === '/api/me/relation-requests' && method === 'GET') {
+      if (!needAuth()) return;
+      return send(res, 200, {
+        items: (db.relationRequests || [])
+          .filter((r) => r.toId === me.id)
+          .map((r) => ({ id: r.id, kind: r.kind, createdAt: r.createdAt,
+            user: pubUser(userById(r.fromId), false, me) }))
+          .filter((x) => x.user),
+        sent: (db.relationRequests || [])
+          .filter((r) => r.fromId === me.id)
+          .map((r) => ({ id: r.id, kind: r.kind, createdAt: r.createdAt,
+            user: pubUser(userById(r.toId), false, me) }))
+          .filter((x) => x.user),
+      });
+    }
+    const relAnsMatch = pathName.match(
+      /^\/api\/me\/relation-requests\/([^/]+)\/(cp|best_friend)\/(accept|reject)$/);
+    if (relAnsMatch && method === 'POST') {
+      if (!needAuth()) return;
+      const from = userById(relAnsMatch[1]);
+      const kind = relAnsMatch[2];
+      const req = (db.relationRequests || []).find((r) =>
+        r.kind === kind && r.fromId === relAnsMatch[1] && r.toId === me.id);
+      if (!from || !req) return err(res, 404, 'Request not found.');
+      if (relAnsMatch[3] === 'reject') {
+        db.relationRequests = db.relationRequests.filter((r) => r !== req);
+        changeCoin(from, -RELATION_REJECT_COIN,
+          kind === 'cp' ? 'CP_REJECT' : 'BEST_FRIEND_REJECT',
+          kind === 'cp' ? 'Couple' : 'Best Friend', '', me.id,
+          { senderId: from.id, receiverId: me.id, kind,
+            coinsDeducted: RELATION_REJECT_COIN });
+        auditLog(me.id, `relation_${kind}_reject`, from.id, null,
+          String(RELATION_REJECT_COIN));
+        saveDb();
+        return send(res, 200, { ok: true, status: 'rejected',
+          chargedCoin: RELATION_REJECT_COIN });
+      }
+      if (isBlockedEither(me, from) || relationOf(me, kind) ||
+          relationOf(from, kind)) {
+        return err(res, 400, 'This exchange cannot be completed now.');
+      }
+      if ((from.coin || 0) < RELATION_ACCEPT_COIN) {
+        return err(res, 400,
+          'The sender does not have 50,000 coins right now.');
+      }
+      db.relationRequests = db.relationRequests.filter((r) => r !== req);
+      changeCoin(from, -RELATION_ACCEPT_COIN,
+        kind === 'cp' ? 'CP_ACCEPT' : 'BEST_FRIEND_ACCEPT',
+        kind === 'cp' ? 'Couple' : 'Best Friend', '', me.id,
+        { senderId: from.id, receiverId: me.id, kind,
+          coinsDeducted: RELATION_ACCEPT_COIN });
+      const rel = { id: uid(), kind, userA: from.id, userB: me.id,
+        date: relationDateDubai(), createdAt: now(),
+        expiresAt: new Date(Date.now() +
+          RELATION_DAYS * 24 * 60 * 60 * 1000).toISOString() };
+      db.relations = db.relations || [];
+      db.relations.push(rel);
+      // Is kind ki bachi hui saari pending request dono taraf se khatam.
+      db.relationRequests = db.relationRequests.filter((r) =>
+        !(r.kind === kind &&
+          [r.fromId, r.toId].some((id) => id === me.id || id === from.id)));
+      auditLog(me.id, `relation_${kind}_accept`, from.id, null, rel.date);
+      saveDb();
+      return send(res, 200, { ok: true, status: 'accepted',
+        chargedCoin: RELATION_ACCEPT_COIN,
+        relation: relationOf(me, kind), user: pubUser(me, true, me) });
+    }
+    const relRemoveMatch = pathName.match(
+      /^\/api\/me\/relation\/(cp|best_friend)\/remove$/);
+    if (relRemoveMatch && method === 'POST') {
+      if (!needAuth()) return;
+      const kind = relRemoveMatch[1];
+      const before = relationOf(me, kind);
+      db.relations = (db.relations || []).filter((r) =>
+        !(r.kind === kind && (r.userA === me.id || r.userB === me.id)));
+      auditLog(me.id, `relation_${kind}_remove`,
+        before ? before.partnerId : '', null, null);
+      saveDb();
+      return send(res, 200, { ok: true, user: pubUser(me, true, me) });
+    }
     // Follow requests: locked profile wala accept/reject karega.
     if (pathName === '/api/me/follow-requests' && method === 'GET') {
       if (!needAuth()) return;
@@ -3065,6 +4455,61 @@ const server = http.createServer(async (req, res) => {
           .sort((a, b) => (a.sort || 0) - (b.sort || 0))
           .map(pubBanner),
       });
+    }
+    // Agency list + Join request: asli agency ID server se,
+    // Join dabane par request server par save hoti hai, Admin
+    // approve kare tabhi member banta hai — nakli join nahi.
+    if (pathName === '/api/agencies' && method === 'GET') {
+      if (!needAuth()) return;
+      const items = db.users.filter((u) => u.isAgency).map((u) => {
+        const req = (db.agencyJoinRequests || []).find(
+          (r) => r.userId === me.id && r.agencyId === u.id &&
+            r.status === 'pending');
+        return {
+          id: u.id, funId: u.funId,
+          name: u.agencyName || u.name, ownerName: u.name,
+          avatarUrl: u.avatarUrl || '',
+          memberCount: db.users.filter((x) => x.agencyId === u.id).length,
+          joined: me.agencyId === u.id,
+          requested: !!req,
+        };
+      });
+      return send(res, 200, { items, myAgencyId: me.agencyId || '' });
+    }
+    const agencyJoin = pathName.match(
+      /^\/api\/agencies\/([^/]+)\/join-request$/);
+    if (agencyJoin && method === 'POST') {
+      if (!needAuth()) return;
+      const agency = db.users.find(
+        (u) => u.id === decodeURIComponent(agencyJoin[1]) && u.isAgency);
+      if (!agency) return err(res, 404, 'Agency not found.');
+      if (agency.id === me.id) {
+        return err(res, 400, 'This is your own agency.');
+      }
+      if (me.agencyId === agency.id) {
+        return send(res, 200, { ok: true, status: 'joined' });
+      }
+      if (me.agencyId) {
+        return err(res, 400,
+          'You are already in an agency. Leave it first from Admin.');
+      }
+      let req = (db.agencyJoinRequests || []).find(
+        (r) => r.userId === me.id && r.agencyId === agency.id &&
+          r.status === 'pending');
+      if (!req) {
+        req = {
+          id: uid(), userId: me.id, userFunId: me.funId,
+          userName: me.name, userAvatarUrl: me.avatarUrl || '',
+          agencyId: agency.id, agencyFunId: agency.funId,
+          agencyName: agency.agencyName || agency.name,
+          status: 'pending', createdAt: now(), decidedAt: '',
+        };
+        db.agencyJoinRequests.push(req);
+        auditLog(me.id, 'agency_join_request', agency.id, req.id, null);
+        saveDb();
+      }
+      return send(res, 200, { ok: true, status: 'pending', request: req,
+        acceptCoin: RELATION_ACCEPT_COIN, rejectCoin: RELATION_REJECT_COIN });
     }
     // Agency Coin Transfer: sirf agency ID hi dusre user ko apne
     // wallet se Coin de sakti hai. Record server par rehta hai.
@@ -3142,15 +4587,25 @@ const server = http.createServer(async (req, res) => {
         if (rateLimited(`report:${me.id}`, 20, 3600000)) {
           return err(res, 429, 'Too many reports. Please wait a little.');
         }
+        const photoCheck = validateReportPhoto(
+          body.photo ?? body.photoDataUrl ?? body.evidencePhoto);
+        if (photoCheck.error) return err(res, 400, photoCheck.error);
         db.reports = db.reports || [];
-        db.reports.push({
+        const report = {
           id: uid(), reporterId: me.id, targetId: target.id,
           category,
           reason: String(body.reason || category).slice(0, 300),
           evidence: String(body.evidence || '').slice(0, 500),
+          photo: photoCheck.photo,
+          hasPhoto: !!photoCheck.photo,
           resolved: false, createdAt: now(),
-        });
+        };
+        db.reports.push(report);
         auditLog(me.id, 'user_report', target.id, null, category);
+        saveDb();
+        // Photo jawab me wapas nahi bhejte — sirf Admin dekhega.
+        return send(res, 200, { ok: true, id: report.id,
+          hasPhoto: report.hasPhoto });
       }
       saveDb();
       return send(res, 200, { ok: true });
@@ -3320,7 +4775,7 @@ const server = http.createServer(async (req, res) => {
               userId: x.room.hostId, funId: host ? host.funId : '',
               name: x.room.name,
               avatarUrl: (host ? host.avatarUrl || '' : '') || x.room.avatarUrl || '',
-              level: host ? host.level || 1 : 1,
+              level: host ? levelOf(host).level : 0,
               subtitle: host ? host.name : '',
               score: x.score,
             };
@@ -3452,6 +4907,10 @@ const server = http.createServer(async (req, res) => {
           // history me chal raha round nahi aayega, result
           // phase me hi aayega jab light ruk chuki hogi.
           const lastSlot = phase === 'result' ? slot : slot - 1;
+          const fwSettled = (db.foodWheelBets || []).filter((b) => b.settled);
+          const fwMySettled = fwSettled.filter((b) => b.userId === me.id &&
+            (phase === 'result' || b.round < slot));
+          const fwMyRound = myPast ? myPast.round : -1;
           return send(res, 200, {
             roundId: `food_wheel-${slot}`, round: slot, phase,
             serverNow: Date.now(),
@@ -3460,6 +4919,7 @@ const server = http.createServer(async (req, res) => {
             minBet: (cfg && cfg.minBet) || 100,
             maxBet: (cfg && cfg.maxBet) || 1000000,
             balance: balance(me),
+            jackpotPool: jackpotPoolAmount('food_wheel'),
             rules: { maxSelections: 10, items: FOOD_WHEEL.map((f) => ({
               id: f.id, name: f.name, multiplier: f.mult, type: f.type,
             })), combos: FOOD_COMBOS },
@@ -3481,6 +4941,9 @@ const server = http.createServer(async (req, res) => {
                 .filter((b) => b.userId === me.id && b.round === myPast.round)
                 .reduce((a, b) => a + b.amount, 0),
             } : null,
+            records: gameRecords(fwSettled, FW_CYCLE, slot, phase, fwOutcome),
+            biggestWinners: roundWinners(fwSettled, fwMyRound),
+            biggestRound: fwMyRound,
           });
         }
         if (gameMatch[2] === 'bets' && method === 'POST') {
@@ -3524,14 +4987,15 @@ const server = http.createServer(async (req, res) => {
           }
           saveDb();
           return send(res, 200, { ok: true, round: slot, deducted: total,
+            jackpotPool: jackpotPoolAmount('food_wheel'),
             balance: balance(me) });
         }
         return err(res, 404, 'Not found.');
       }
       // Greedy Pro: asli round wala game. Coin server katega,
       // result server dega, jeet wallet me server dalega.
-      // Jackpot Pool asli hai — har bet ka 25% pool me judta hai,
-      // HTML wala nakli badhna (random) nahi hai.
+      // Jackpot Pool is game ka alag pool hai — round settle par
+      // bache ka 5% judta hai (legal+ON par), bet par kuch nahi.
       if (gameMatch[1] === 'greedy_pro') {
         settleGreedyPro();
         const { slot, off, phase } = gpRound(Date.now());
@@ -3557,19 +5021,13 @@ const server = http.createServer(async (req, res) => {
           // Biggest Winner: aakhri settle hue round ke asli top 3.
           const lastRound = settled.length
             ? Math.max(...settled.map((b) => b.round)) : -1;
-          const bwMap = {};
-          for (const b of settled.filter((x) => x.round === lastRound)) {
-            if (b.payout > 0) {
-              bwMap[b.userId] = (bwMap[b.userId] || 0) + b.payout;
-            }
-          }
-          const biggestWinners = Object.entries(bwMap)
-            .map(([userId, payout]) => {
-              const u = (db.users || []).find((x) => x.id === userId);
-              return { name: u ? u.name : 'Fun Chat User',
-                avatarUrl: u ? (u.avatarUrl || '') : '', payout };
-            })
-            .sort((a, b) => b.payout - a.payout).slice(0, 3);
+          // Spinning round ke winner pehle nahi — sirf result
+          // phase ya pichhle round ke winner DP ke sath aayenge.
+          const winnerRound = phase === 'result'
+            ? (myLastRound >= 0 ? myLastRound : slot)
+            : (myLastRound >= 0 && myLastRound < slot
+              ? myLastRound : slot - 1);
+          const biggestWinners = roundWinners(settled, winnerRound);
           // Winner Leaderboard (TODAY): aaj (Dubai din) ki asli jeet.
           const today = dubaiDay(Date.now());
           const lbMap = {};
@@ -3588,18 +5046,7 @@ const server = http.createServer(async (req, res) => {
             .sort((a, b) => b.won - a.won);
           const myRank = lbAll.findIndex((x) => x.userId === me.id);
           // Mere records: aakhri 15 settle round ka bet/win.
-          const recMap = {};
-          for (const b of mySettled) {
-            if (b.round === slot && phase !== 'result') continue;
-            if (!recMap[b.round]) {
-              recMap[b.round] = { round: b.round, winner: b.winner,
-                bet: 0, win: 0 };
-            }
-            recMap[b.round].bet += b.amount;
-            recMap[b.round].win += b.payout || 0;
-          }
-          const records = Object.values(recMap)
-            .sort((a, b) => b.round - a.round).slice(0, 15);
+          const records = gameRecords(settled, GP_CYCLE, slot, phase, gpOutcome);
           const lastSlot = phase === 'result' ? slot : slot - 1;
           return send(res, 200, {
             roundId: `greedy_pro-${slot}`, round: slot, phase,
@@ -3609,7 +5056,7 @@ const server = http.createServer(async (req, res) => {
             minBet: (cfg && cfg.minBet) || 100,
             maxBet: (cfg && cfg.maxBet) || 1000000,
             balance: balance(me),
-            jackpotPool: db.greedyProJackpot || 0,
+            jackpotPool: jackpotPoolAmount('greedy_pro'),
             wonToday: lbMap[me.id] || 0,
             rules: { maxSelections: 8, items: GREEDY_PRO.map((f) => ({
               id: f.id, name: f.name, multiplier: f.mult, type: f.type,
@@ -3622,7 +5069,7 @@ const server = http.createServer(async (req, res) => {
             winner: (phase === 'result' ||
               (phase === 'spinning' && off >= GP_BET_MS + 3000))
               ? gpOutcome(slot).id : '',
-            history: Array.from({ length: 9 }, (_, i) => {
+            history: Array.from({ length: 10 }, (_, i) => {
               const sl = lastSlot - i;
               return { round: sl, winner: gpOutcome(sl).id };
             }),
@@ -3633,6 +5080,7 @@ const server = http.createServer(async (req, res) => {
               selected: [...new Set(myLast.map((b) => b.outcome))],
             } : null,
             biggestWinners,
+            biggestRound: winnerRound,
             leaderboard: lbAll.slice(0, 10)
               .map(({ name, avatarUrl, won }) => ({ name, avatarUrl, won })),
             myRank: myRank < 0 ? 0 : myRank + 1,
@@ -3666,9 +5114,6 @@ const server = http.createServer(async (req, res) => {
           }
           if ((me.coin || 0) < total) return err(res, 400, 'Not enough coins.');
           changeCoin(me, -total, 'game_entry', (cfg && cfg.name) || gameMatch[1]);
-          // Jackpot Pool: har bet ka 25% asli pool me.
-          db.greedyProJackpot = (db.greedyProJackpot || 0) +
-            Math.floor(total * 0.25);
           db.greedyProBets = db.greedyProBets || [];
           for (const sel of selections) {
             db.greedyProBets.push({ id: uid(), userId: me.id, round: slot,
@@ -3681,14 +5126,15 @@ const server = http.createServer(async (req, res) => {
           }
           saveDb();
           return send(res, 200, { ok: true, round: slot, deducted: total,
-            jackpotPool: db.greedyProJackpot, balance: balance(me) });
+            jackpotPool: jackpotPoolAmount('greedy_pro'),
+            balance: balance(me) });
         }
         return err(res, 404, 'Not found.');
       }
 
       // Greedy Lion: asli round wala game (HTML convert). Coin
       // server katega, result server dega, jeet wallet me server
-      // dalega. Jackpot Pool asli — har bet ka 25% pool me.
+      // dalega. Jackpot Pool is game ka alag pool hai.
       if (gameMatch[1] === 'greedy_lion') {
         settleGreedyLion();
         const { slot, off, phase } = glRound(Date.now());
@@ -3709,16 +5155,13 @@ const server = http.createServer(async (req, res) => {
           const myLast = mySettled.filter((b) => b.round === myLastRound);
           const lastRound = settled.length
             ? Math.max(...settled.map((b) => b.round)) : -1;
-          const bwMap = {};
-          for (const b of settled.filter((x) => x.round === lastRound)) {
-            if (b.payout > 0) bwMap[b.userId] = (bwMap[b.userId] || 0) + b.payout;
-          }
-          const biggestWinners = Object.entries(bwMap)
-            .map(([userId, payout]) => {
-              const u = (db.users || []).find((x) => x.id === userId);
-              return { name: u ? u.name : 'Fun Chat User',
-                avatarUrl: u ? (u.avatarUrl || '') : '', payout };
-            }).sort((a, b) => b.payout - a.payout).slice(0, 3);
+          // Spinning round ke winner pehle nahi — sirf result
+          // phase ya pichhle round ke winner DP ke sath aayenge.
+          const winnerRound = phase === 'result'
+            ? (myLastRound >= 0 ? myLastRound : slot)
+            : (myLastRound >= 0 && myLastRound < slot
+              ? myLastRound : slot - 1);
+          const biggestWinners = roundWinners(settled, winnerRound);
           // Champion + Today's Revenue: aaj (Dubai din) ki asli jeet.
           const today = dubaiDay(Date.now());
           const lbMap = {};
@@ -3735,15 +5178,7 @@ const server = http.createServer(async (req, res) => {
             }).sort((a, b) => b.won - a.won);
           const myRank = lbAll.findIndex((x) => x.userId === me.id);
           // Meri history: aakhri 15 settle round.
-          const recMap = {};
-          for (const b of mySettled) {
-            if (!recMap[b.round]) recMap[b.round] = { round: b.round,
-              winner: b.winner, bet: 0, win: 0 };
-            recMap[b.round].bet += b.amount;
-            recMap[b.round].win += b.payout || 0;
-          }
-          const records = Object.values(recMap)
-            .sort((a, b) => b.round - a.round).slice(0, 15);
+          const records = gameRecords(settled, GL_CYCLE, slot, phase, glOutcome);
           // Global History: har round ka asli winner count + bonus.
           const lastSlot = phase === 'betting' ? slot - 1 : slot;
           const globalHistory = Array.from({ length: 15 }, (_, i) => {
@@ -3762,7 +5197,7 @@ const server = http.createServer(async (req, res) => {
             minBet: (cfg && cfg.minBet) || 100,
             maxBet: (cfg && cfg.maxBet) || 1000000,
             balance: balance(me),
-            jackpotPool: db.greedyLionJackpot || 0,
+            jackpotPool: jackpotPoolAmount('greedy_lion'),
             wonToday: lbMap[me.id] || 0,
             rules: { maxSelections: 8, items: GREEDY_LION.map((f) => ({
               id: f.id, name: f.name, multiplier: f.mult, type: f.type,
@@ -3788,6 +5223,7 @@ const server = http.createServer(async (req, res) => {
               selected: [...new Set(myLast.map((b) => b.outcome))],
             } : null,
             biggestWinners,
+            biggestRound: winnerRound,
             leaderboard: lbAll.slice(0, 10)
               .map(({ name, avatarUrl, won }) => ({ name, avatarUrl, won })),
             myRank: myRank < 0 ? 0 : myRank + 1,
@@ -3818,8 +5254,6 @@ const server = http.createServer(async (req, res) => {
           }
           if ((me.coin || 0) < total) return err(res, 400, 'Not enough coins.');
           changeCoin(me, -total, 'game_entry', (cfg && cfg.name) || gameMatch[1]);
-          db.greedyLionJackpot = (db.greedyLionJackpot || 0) +
-            Math.floor(total * 0.25);
           db.greedyLionBets = db.greedyLionBets || [];
           for (const sel of selections) {
             db.greedyLionBets.push({ id: uid(), userId: me.id, round: slot,
@@ -3832,14 +5266,15 @@ const server = http.createServer(async (req, res) => {
           }
           saveDb();
           return send(res, 200, { ok: true, round: slot, deducted: total,
-            jackpotPool: db.greedyLionJackpot, balance: balance(me) });
+            jackpotPool: jackpotPoolAmount('greedy_lion'),
+            balance: balance(me) });
         }
         return err(res, 404, 'Not found.');
       }
 
       // Bounty Racing: asli round wala game (HTML convert). Coin
       // server katega, result server dega, jeet wallet me server
-      // dalega. Jackpot Pool asli — har bet ka 20% pool me (HTML).
+      // dalega. Jackpot Pool is game ka alag pool hai.
       if (gameMatch[1] === 'bounty_racing') {
         settleBountyRacing();
         const { slot, off, phase } = brRound(Date.now());
@@ -3861,16 +5296,13 @@ const server = http.createServer(async (req, res) => {
           // Top winner of this round: aakhri settle round ke top 3.
           const lastRound = settled.length
             ? Math.max(...settled.map((b) => b.round)) : -1;
-          const bwMap = {};
-          for (const b of settled.filter((x) => x.round === lastRound)) {
-            if (b.payout > 0) bwMap[b.userId] = (bwMap[b.userId] || 0) + b.payout;
-          }
-          const biggestWinners = Object.entries(bwMap)
-            .map(([userId, payout]) => {
-              const u = (db.users || []).find((x) => x.id === userId);
-              return { name: u ? u.name : 'Fun Chat User',
-                avatarUrl: u ? (u.avatarUrl || '') : '', payout };
-            }).sort((a, b) => b.payout - a.payout).slice(0, 3);
+          // Spinning round ke winner pehle nahi — sirf result
+          // phase ya pichhle round ke winner DP ke sath aayenge.
+          const winnerRound = phase === 'result'
+            ? (myLastRound >= 0 ? myLastRound : slot)
+            : (myLastRound >= 0 && myLastRound < slot
+              ? myLastRound : slot - 1);
+          const biggestWinners = roundWinners(settled, winnerRound);
           const today = dubaiDay(Date.now());
           const lbMap = {};
           for (const g of (db.gameLog || [])) {
@@ -3885,15 +5317,7 @@ const server = http.createServer(async (req, res) => {
                 avatarUrl: u ? (u.avatarUrl || '') : '', won };
             }).sort((a, b) => b.won - a.won);
           const myRank = lbAll.findIndex((x) => x.userId === me.id);
-          const recMap = {};
-          for (const b of mySettled) {
-            if (!recMap[b.round]) recMap[b.round] = { round: b.round,
-              winner: b.winner, bet: 0, win: 0 };
-            recMap[b.round].bet += b.amount;
-            recMap[b.round].win += b.payout || 0;
-          }
-          const records = Object.values(recMap)
-            .sort((a, b) => b.round - a.round).slice(0, 15);
+          const records = gameRecords(settled, BR_CYCLE, slot, phase, brOutcome);
           const lastSlot = phase === 'betting' ? slot - 1 : slot;
           return send(res, 200, {
             roundId: `bounty_racing-${slot}`, round: slot, phase,
@@ -3903,7 +5327,7 @@ const server = http.createServer(async (req, res) => {
             minBet: (cfg && cfg.minBet) || 100,
             maxBet: (cfg && cfg.maxBet) || 1000000,
             balance: balance(me),
-            jackpotPool: db.bountyRacingJackpot || 0,
+            jackpotPool: jackpotPoolAmount('bounty_racing'),
             wonToday: lbMap[me.id] || 0,
             rules: { maxSelections: 10, items: BOUNTY_RACING.map((f) => ({
               id: f.id, name: f.name, multiplier: f.mult, prob: f.prob,
@@ -3922,7 +5346,8 @@ const server = http.createServer(async (req, res) => {
               bet: myLast.reduce((a, b) => a + b.amount, 0),
               selected: [...new Set(myLast.map((b) => b.outcome))],
             } : null,
-            biggestWinners, biggestRound: lastRound,
+            biggestWinners,
+            biggestRound: winnerRound,
             leaderboard: lbAll.slice(0, 10)
               .map(({ name, avatarUrl, won }) => ({ name, avatarUrl, won })),
             myRank: myRank < 0 ? 0 : myRank + 1,
@@ -3953,8 +5378,6 @@ const server = http.createServer(async (req, res) => {
           }
           if ((me.coin || 0) < total) return err(res, 400, 'Not enough coins.');
           changeCoin(me, -total, 'game_entry', (cfg && cfg.name) || gameMatch[1]);
-          db.bountyRacingJackpot = (db.bountyRacingJackpot || 0) +
-            Math.floor(total * 0.2);
           db.bountyRacingBets = db.bountyRacingBets || [];
           for (const sel of selections) {
             db.bountyRacingBets.push({ id: uid(), userId: me.id, round: slot,
@@ -3967,7 +5390,8 @@ const server = http.createServer(async (req, res) => {
           }
           saveDb();
           return send(res, 200, { ok: true, round: slot, deducted: total,
-            jackpotPool: db.bountyRacingJackpot, balance: balance(me) });
+            jackpotPool: jackpotPoolAmount('bounty_racing'),
+            balance: balance(me) });
         }
         return err(res, 404, 'Not found.');
       }
@@ -4030,6 +5454,68 @@ const server = http.createServer(async (req, res) => {
       if (!needAuth()) return;
       return send(res, 200,
         (db.gameLog || []).filter((g) => g.userId === me.id).slice(-100));
+    }
+
+
+    // ---------- Jackpot (user) ----------
+    // Default BAND hai: legal approval + Admin ON dono bina pool
+    // me kuch nahi katega aur draw nahi hoga. Popup ke liye
+    // winner ka pending notice yahi milega, ack par band hoga.
+    if (pathName === '/api/jackpot' && method === 'GET') {
+      if (!needAuth()) return;
+      const jpGame = url.searchParams.get('game') || '';
+      if (jpGame && !JACKPOT_POOL_KEYS.includes(jpGame)) {
+        return err(res, 400,
+          `Galat game: ${jpGame}. Game ${JACKPOT_POOL_KEYS.join('/')} rakho.`);
+      }
+      settleFoodWheel(); settleGreedyPro();
+      settleGreedyLion(); settleBountyRacing();
+      jackpotMaybeDraw();
+      const j = ensureJackpot();
+      let myPendingPopup = null;
+      for (let i = j.history.length - 1; i >= 0; i -= 1) {
+        const h = j.history[i];
+        if (jpGame && (h.game || 'legacy') !== jpGame) continue;
+        const w = (h.winners || []).find((x) =>
+          x.userId === me.id && x.share > 0 && !x.popupAckedAt);
+        if (w) {
+          myPendingPopup = {
+            id: h.id, game: h.game || 'legacy',
+            drawnAt: h.drawnAt, share: w.share,
+            prize: w.share, bet: w.bet, multiplier: w.multiplier,
+            winningAmount: w.winningAmount,
+            totalBet: h.totalBet || 0,
+            totalPayout: h.totalPayout || 0,
+            remaining: h.remaining || 0, poolAdd: h.poolAdd || 0,
+          };
+          break;
+        }
+      }
+      return send(res, 200, {
+        ok: true, ...jackpotStatus(jpGame || undefined),
+        history: j.history
+          .filter((h) => !jpGame || (h.game || 'legacy') === jpGame)
+          .slice(-20).reverse().map(pubJackpotHistory),
+        myPendingPopup, balance: balance(me),
+      });
+    }
+    if ((pathName === '/api/jackpot/ack' ||
+        pathName === '/api/jackpot/popup-ack') && method === 'POST') {
+      if (!needAuth()) return;
+      const j = ensureJackpot();
+      const wantId = String(body.id || body.drawId || '');
+      let acked = false;
+      for (let i = j.history.length - 1; i >= 0; i -= 1) {
+        const h = j.history[i];
+        if (wantId && h.id !== wantId) continue;
+        const w = (h.winners || []).find((x) =>
+          x.userId === me.id && x.share > 0 && !x.popupAckedAt);
+        if (w) { w.popupAckedAt = now(); acked = true; break; }
+        if (wantId) break;
+      }
+      if (acked) saveDb();
+      return send(res, 200, { ok: true, acked,
+        myPendingPopup: null, balance: balance(me) });
     }
 
     // ---------- Admin (Admin panel ke liye) ----------
@@ -4147,6 +5633,66 @@ const server = http.createServer(async (req, res) => {
           ok: true, status: accountStatus(target),
           banType: target.banType, banExpiresAt: target.banExpiresAt,
         });
+      }
+      // Badge logo lagana/hatana: Admin ID search karke badge chune.
+      // Invite inaam schedule ON (owner faisla): Day1 20,000 /
+      // Day3 30,000 / Day5 50,000. Purana single-coin setting
+      // schedule ko nahi badlega — POST aaye to bhi schedule
+      // waisa hi rahega, sirf Day1 pending sweep chalega.
+      if (pathName === '/api/admin/invite-reward' && method === 'GET') {
+        payInviteDay1s();
+        const recs = db.inviteRecords || [];
+        for (const r of recs) migrateInviteRecord(r);
+        return send(res, 200, { ok: true,
+          inviteReward: { enabled: true, coin: 100000,
+            schedule: inviteSchedule() },
+          schedule: inviteSchedule(),
+          totalInvites: recs.length,
+          pending: recs.filter((r) => (r.totalPending || 0) > 0).length,
+          pendingCoin: recs.reduce((a, r) => a + (r.totalPending || 0), 0),
+          paidCoin: recs.reduce((a, r) => a + (r.totalEarned || 0), 0) });
+      }
+      if (pathName === '/api/admin/invite-reward' && method === 'POST') {
+        if (adminRole !== 'super_admin') {
+          return err(res, 403, 'Only Super Admin can set invite reward.');
+        }
+        // Legacy single-coin rakam record me rahegi, schedule par
+        // asar nahi — Day1/3/5 rakam owner ke faisle se fixed hai.
+        const legacyCoin = Math.floor(Number(body.coin) || 0);
+        if (legacyCoin >= 0 && legacyCoin <= 10000000) {
+          db.inviteRewardLegacy = { enabled: !!body.enabled,
+            coin: legacyCoin };
+        }
+        db.inviteReward = { enabled: true, coin: 100000,
+          schedule: inviteSchedule() };
+        const paid = payInviteDay1s();
+        auditLog(adminId, 'invite_reward_set', '', null,
+          { schedule: inviteSchedule(), paid });
+        saveDb();
+        return send(res, 200, { ok: true,
+          inviteReward: db.inviteReward, schedule: inviteSchedule(),
+          paid,
+          note: 'Invite schedule fixed hai: Day1 20000, Day3 30000, Day5 50000.' });
+      }
+      if (pathName === '/api/admin/badge-logo' && method === 'POST') {
+        const target = userById(body.userId || '') ||
+          findUserRef(body.query || body.funId || '');
+        if (!target) return err(res, 404, 'User not found.');
+        const badge = String(body.badgeLogo || '').trim();
+        if (badge && !BADGE_LOGOS[badge]) {
+          return err(res, 400, 'Badge sahi chuno.');
+        }
+        const before = badgeLogoOf(target);
+        target.badgeLogo = badge;
+        auditLog(adminId, 'badge-logo', target.id, before, badge);
+        saveDb();
+        return send(res, 200, { ok: true, user: pubUser(target),
+          badgeLogo: badge, badgeLogoName: BADGE_LOGOS[badge] || '' });
+      }
+      if (pathName === '/api/admin/badge-logos' && method === 'GET') {
+        return send(res, 200, { badges: Object.entries(BADGE_LOGOS)
+          .map(([id, name]) => ({ id, name,
+            icon: `badge_logos/${id}.png` })) });
       }
       // Device ban: us device par sab ID + Guest login block.
       if (pathName === '/api/admin/device-ban' && method === 'POST') {
@@ -4289,6 +5835,128 @@ const server = http.createServer(async (req, res) => {
         saveDb();
         return send(res, 200, { ok: true, luckyGift: db.luckyGift });
       }
+
+      // Jackpot setting/draw: sirf Super Admin. Legal approval
+      // bina ON karne ki koshish server rokega (400), pool bhi
+      // tab tak nahi katega jab tak dono ON na hon.
+      if (pathName === '/api/admin/jackpot' && method === 'GET') {
+        const jpGame = url.searchParams.get('game') || '';
+        if (jpGame && !JACKPOT_POOL_KEYS.includes(jpGame)) {
+          return err(res, 400,
+            `Galat game: ${jpGame}. Game ${JACKPOT_POOL_KEYS.join('/')} rakho.`);
+        }
+        jackpotMaybeDraw();
+        const j = ensureJackpot();
+        return send(res, 200, {
+          ok: true, jackpot: jackpotStatus(jpGame || undefined),
+          warning: 'Legal approval bina Jackpot ON mat karo. ' +
+            'legalApproved + enabled dono ON hone par hi pool ' +
+            'katega aur draw hoga.',
+          contributions: j.contributions
+            .filter((c) => !jpGame || c.game === jpGame)
+            .slice(-50).reverse(),
+          history: j.history
+            .filter((h) => !jpGame || (h.game || 'legacy') === jpGame)
+            .slice(-50).reverse().map(pubJackpotHistory),
+        });
+      }
+      if (pathName === '/api/admin/jackpot' && method === 'POST') {
+        if (adminRole !== 'super_admin') {
+          return err(res, 403, 'Only Super Admin can set Jackpot.');
+        }
+        const j = ensureJackpot();
+        const next = {
+          enabled: typeof body.enabled === 'boolean'
+            ? body.enabled : j.enabled,
+          legalApproved: typeof body.legalApproved === 'boolean'
+            ? body.legalApproved : j.legalApproved,
+          intervalMinutes: body.intervalMinutes !== undefined
+            ? Math.floor(Number(body.intervalMinutes)) : j.intervalMinutes,
+          prizeLimit: body.prizeLimit !== undefined
+            ? Math.floor(Number(body.prizeLimit)) : j.prizeLimit,
+          minPool: body.minPool !== undefined
+            ? Math.floor(Number(body.minPool)) : j.minPool,
+          winnerCount: body.winnerCount !== undefined
+            ? Math.floor(Number(body.winnerCount)) : j.winnerCount,
+        };
+        if (!Number.isFinite(next.intervalMinutes) ||
+            next.intervalMinutes < 1 || next.intervalMinutes > 43200) {
+          return err(res, 400, 'Interval 1 se 43200 minute ke beech rakho.');
+        }
+        if (!Number.isFinite(next.prizeLimit) ||
+            next.prizeLimit < 0 || next.prizeLimit > 1000000000) {
+          return err(res, 400, 'Prize limit sahi rakho (0 = koi limit nahi).');
+        }
+        if (!Number.isFinite(next.minPool) ||
+            next.minPool < 1 || next.minPool > 1000000000) {
+          return err(res, 400, 'Min pool 1 ya usse zyada rakho.');
+        }
+        if (!Number.isFinite(next.winnerCount) ||
+            next.winnerCount < 1 || next.winnerCount > 20) {
+          return err(res, 400, 'Winner count 1 se 20 ke beech rakho.');
+        }
+        if (body.enabled === true && !next.legalApproved) {
+          return err(res, 400,
+            'Legal approval bina Jackpot ON nahi hoga. Pehle ' +
+            'legal approval pakka karo, fir legalApproved ON karo.');
+        }
+        const wasOn = jackpotOn(j);
+        const intervalChanged = next.intervalMinutes !== j.intervalMinutes;
+        Object.assign(j, next);
+        // Legal approval hataya to Jackpot khud band.
+        if (!j.legalApproved) j.enabled = false;
+        if (jackpotOn(j) && !wasOn) {
+          // Naya period har game ke liye yahi se: purane khel
+          // eligible nahi honge, hisaab saaf shuru hoga. Har pool
+          // me pada coin (legacy samet) waisa hi rahega.
+          for (const g of JACKPOT_POOL_KEYS) {
+            j.pools[g].periodStartAt = now();
+            j.pools[g].period = defaultJackpotPeriod();
+            j.pools[g].nextDrawAt = new Date(Date.now() +
+              j.intervalMinutes * 60000).toISOString();
+          }
+        } else if (jackpotOn(j) && intervalChanged) {
+          for (const g of JACKPOT_POOL_KEYS) {
+            j.pools[g].nextDrawAt = new Date(Date.now() +
+              j.intervalMinutes * 60000).toISOString();
+          }
+        } else if (!jackpotOn(j)) {
+          for (const g of JACKPOT_POOL_KEYS) {
+            j.pools[g].nextDrawAt = '';
+          }
+        }
+        auditLog(adminId, 'jackpot_config', '', wasOn,
+          JSON.stringify(jackpotStatus()));
+        saveDb();
+        return send(res, 200, { ok: true, jackpot: jackpotStatus() });
+      }
+      if (pathName === '/api/admin/jackpot/draw' && method === 'POST') {
+        if (adminRole !== 'super_admin') {
+          return err(res, 403, 'Only Super Admin can draw Jackpot.');
+        }
+        // body.game: ek game (food_wheel/greedy_pro/greedy_lion/
+        // bounty_racing/legacy) ya 'all'/khaali = har pool alag.
+        const jpGame = String(body.game || 'all');
+        if (jpGame !== 'all' && !JACKPOT_POOL_KEYS.includes(jpGame)) {
+          return err(res, 400,
+            `Galat game: ${jpGame}. Game ${JACKPOT_POOL_KEYS.join('/')} ya all rakho.`);
+        }
+        settleFoodWheel(); settleGreedyPro();
+        settleGreedyLion(); settleBountyRacing();
+        const r = jackpotDraw(true, jpGame);
+        if (!r.ok) return err(res, 400, r.error);
+        for (const entry of r.entries) {
+          auditLog(adminId, 'jackpot_manual_draw', entry.id, null,
+            JSON.stringify(pubJackpotHistory(entry)));
+        }
+        saveDb();
+        return send(res, 200, { ok: true,
+          draw: pubJackpotHistory(r.entry),
+          draws: r.entries.map(pubJackpotHistory),
+          results: r.results,
+          jackpot: jackpotStatus(
+            jpGame === 'all' ? undefined : jpGame) });
+      }
       if (pathName === '/api/admin/gifts' && method === 'GET') {
         return send(res, 200, db.gifts.map(
           (g) => ({ ...g, asset_url: giftAssetUrl(req, g) })));
@@ -4308,7 +5976,15 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, gift);
       }
       if (pathName === '/api/admin/reports' && method === 'GET') {
-        return send(res, 200, db.reports || []);
+        return send(res, 200, (db.reports || []).map((r) => {
+          const reporter = userById(r.reporterId);
+          const target = userById(r.targetId);
+          return { ...r, hasPhoto: !!(r.photo || r.hasPhoto),
+            reporterName: reporter
+              ? `${reporter.name} (${reporter.funId || ''})` : '',
+            targetName: target
+              ? `${target.name} (${target.funId || ''})` : '' };
+        }));
       }
       const adminReport = pathName.match(/^\/api\/admin\/reports\/([^/]+)\/resolve$/);
       if (adminReport && method === 'POST') {
@@ -4487,7 +6163,35 @@ const server = http.createServer(async (req, res) => {
             ...pubUser(u), email: u.email, balance: balance(u),
           })),
           transfers: (db.agencyTransfers || []).slice(-100).reverse(),
+          joinRequests: (db.agencyJoinRequests || [])
+            .slice(-100).reverse(),
         });
+      }
+      const adminJoin = pathName.match(
+        /^\/api\/admin\/agency-join-requests\/([^/]+)\/(approve|reject)$/);
+      if (adminJoin && method === 'POST') {
+        const req = (db.agencyJoinRequests || []).find(
+          (r) => r.id === decodeURIComponent(adminJoin[1]));
+        if (!req) return err(res, 404, 'Join request not found.');
+        if (req.status !== 'pending') {
+          return err(res, 400, 'This request is already decided.');
+        }
+        const member = userById(req.userId);
+        const agency = userById(req.agencyId);
+        if (!member || !agency || !agency.isAgency) {
+          return err(res, 404, 'User or agency not found.');
+        }
+        if (adminJoin[2] === 'approve') {
+          member.agencyId = agency.id;
+          member.joinedAgencyName = agency.agencyName || agency.name;
+          req.status = 'approved';
+        } else {
+          req.status = 'rejected';
+        }
+        req.decidedAt = now();
+        auditLog(adminId, `agency_join_${req.status}`, member.id, req.id, null);
+        saveDb();
+        return send(res, 200, { ok: true, request: req });
       }
       const adminAgency = pathName.match(
         /^\/api\/admin\/users\/([^/]+)\/(make-agency|remove-agency)$/);
@@ -4559,3 +6263,9 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
   console.log(`Fun Chat server chal raha hai port ${PORT} par`);
 });
+// Jackpot interval draw: har minute check, lekin sirf tab jab
+// legalApproved + enabled dono ON hon (band ho to kuch nahi).
+const jackpotTimer = setInterval(() => {
+  try { jackpotMaybeDraw(); } catch (e) { console.error(e); }
+}, 60000);
+if (jackpotTimer.unref) jackpotTimer.unref();
