@@ -422,7 +422,11 @@ function check(name, ok) {
       r.json.body.length === 150);
     r = await call('POST', `/api/rooms/${roomId}/chat`,
       { body: '[sticker:test]' });
-    check('sticker token par bubble nahi lagta', !r.json.bubbleUrl);
+    // Point 18 (2026-12-25): equipped bubble sticker ka
+    // background banta hai.
+    check('sticker token par equipped bubble background lagta hai',
+      (r.json.bubbleUrl || '').includes('Flower_01.png') &&
+      r.json.bubbleBg === '#FBE5E4');
     r = await call('POST', '/api/me/bubble/equip', { itemId: '' });
     check('bubble hataya gaya', r.json.equippedBubbleId === '');
     r = await call('POST', `/api/rooms/${roomId}/chat`,
@@ -455,6 +459,64 @@ function check(name, ok) {
     r = await call('GET', '/api/leaderboard/top_cp?period=daily');
     check('top cp abhi khali nakli nahi',
       Array.isArray(r.json.rankings) && r.json.rankings.length === 0);
+    // Entry Effects (point 26, 2026-12-25): Store ENTRY EFFECTS
+    // tab kind='entry' mangta hai, 10 published item photo+keemat
+    // ke sath; 'entry_effect' naam se bhi wahi list.
+    r = await call('GET', '/api/content/manifest?kind=entry');
+    const entryFx = r.json.items;
+    check('10 entry effect published keemat photo ke sath',
+      entryFx.length === 10 &&
+      entryFx.every((i) => i.kind === 'entry' &&
+        i.status === 'published' && i.price_coin >= 10000 &&
+        i.price_coin <= 100000 && i.asset_url.endsWith('.png') &&
+        i.metadata && i.metadata.category === 'entry_effect') &&
+      entryFx.some((i) => i.id === 'entry:rocket_entry' &&
+        i.price_coin === 10000) &&
+      entryFx.some((i) => i.id === 'entry:diamond_crown_entry' &&
+        i.price_coin === 100000));
+    r = await call('GET', '/api/content/manifest?kind=entry_effect');
+    check('entry_effect naam se bhi wahi 10 entry effect',
+      r.json.items.length === 10 &&
+      r.json.items.every((i) => i.kind === 'entry'));
+    const entryPhoto = await fetch(entryFx[0].asset_url);
+    const entryBytes = Buffer.from(await entryPhoto.arrayBuffer());
+    check('entry effect photo server se khulti hai PNG',
+      entryPhoto.status === 200 && entryBytes.length > 1000 &&
+      entryBytes[0] === 0x89 && entryBytes[1] === 0x50);
+    // Admin Entry Effects tab wala data + price save + draft/published.
+    r = await call('GET', '/api/admin/content', null,
+      { 'X-Admin-Key': 'test-admin' });
+    check('admin content me 10 entry effect dikhe',
+      r.json.filter((i) => i.kind === 'entry').length === 10);
+    r = await call('PATCH',
+      `/api/admin/content/${encodeURIComponent('entry:rocket_entry')}`,
+      { priceCoin: 12000 }, { 'X-Admin-Key': 'test-admin' });
+    check('admin entry effect price save hua',
+      r.json.price_coin === 12000 && r.json.price_diamond === 6000);
+    r = await call('PATCH',
+      `/api/admin/content/${encodeURIComponent('entry:rocket_entry')}`,
+      { status: 'draft' }, { 'X-Admin-Key': 'test-admin' });
+    r = await call('GET', '/api/content/manifest?kind=entry');
+    check('admin draft entry effect app se hata',
+      r.json.items.length === 9 &&
+      !r.json.items.some((i) => i.id === 'entry:rocket_entry'));
+    r = await call('PATCH',
+      `/api/admin/content/${encodeURIComponent('entry:rocket_entry')}`,
+      { status: 'disabled' }, { 'X-Admin-Key': 'test-admin' });
+    r = await call('GET', '/api/content/manifest?kind=entry');
+    check('admin disabled entry effect app me nahi',
+      r.json.items.length === 9);
+    r = await call('PATCH',
+      `/api/admin/content/${encodeURIComponent('entry:rocket_entry')}`,
+      { status: 'published' }, { 'X-Admin-Key': 'test-admin' });
+    r = await call('POST', '/api/me/store/purchase',
+      { itemId: 'entry:rocket_entry', kind: 'entry', currency: 'coin' });
+    check('entry effect khareeda admin wali keemat 12000 kata',
+      r.json.amountPaid === 12000);
+    r = await call('GET', '/api/me/inventory?kind=entry');
+    check('inventory me khareeda entry effect dikha',
+      r.json.some((i) => i.itemId === 'entry:rocket_entry' &&
+        i.kind === 'entry'));
     // ---- Naye Admin control ----
     const AK = { 'X-Admin-Key': 'test-admin' };
     r = await call('POST', '/api/admin/official-messages',
@@ -834,6 +896,72 @@ function check(name, ok) {
       { userId: 'FC1002', newEmail: 'guest-new@gmail.com',
         reason: 'ownership verified' }, AK);
     check('account email official team ne badla', r.status === 200);
+    // Fun ID change (point 25, 2026-12-25): Admin ID badle,
+    // purani ID alias rahe, room/invite/ledger na tootein.
+    // Test ke baad ID wapas FC1001 kar di jati hai.
+    r = await call('POST', '/api/admin/fun-id-change',
+      { funId: 'FC1001', newFunId: 'FC9001' }, AK);
+    check('id change bina wajah band', r.status === 400);
+    r = await call('POST', '/api/admin/fun-id-change',
+      { funId: 'FC1001', newFunId: 'XYZ123', reason: 'test' }, AK);
+    check('id change galat format band', r.status === 400);
+    r = await call('POST', '/api/admin/fun-id-change',
+      { funId: 'FC1001', newFunId: 'FC1002', reason: 'test' }, AK);
+    check('id change dusre ki ID band', r.status === 400);
+    r = await call('GET', '/api/admin/rooms', null, AK);
+    const roomCode = r.json[0] && r.json[0].publicCode;
+    r = await call('POST', '/api/admin/fun-id-change',
+      { funId: 'FC1001', newFunId: roomCode, reason: 'test' }, AK);
+    check('id change room wali ID band', r.status === 400);
+    r = await call('POST', '/api/admin/fun-id-change',
+      { funId: 'FC1001', newFunId: 'FC9001', reason: 'test' },
+      { 'X-Admin-Key': 'test-mod' });
+    check('id change moderator nahi kar sakta', r.status === 403);
+    r = await call('GET', '/api/me');
+    const coinBeforeIdChange = r.json.balance.coin;
+    r = await call('POST', '/api/admin/fun-id-change',
+      { funId: 'FC1001', newFunId: 'fc9001', reason: 'khaas ID test' }, AK);
+    check('admin ne Fun ID FC1001 se FC9001 ki, ledger+invite update',
+      r.status === 200 && r.json.oldFunId === 'FC1001' &&
+      r.json.newFunId === 'FC9001' &&
+      r.json.previousFunIds.includes('FC1001') &&
+      r.json.updated.walletTx > 0 && r.json.updated.inviteRecords >= 1);
+    r = await call('GET', '/api/me');
+    check('nayi ID profile+invite link me, coin waisa hi',
+      r.json.user.funId === 'FC9001' &&
+      r.json.user.previousFunIds.includes('FC1001') &&
+      r.json.user.inviteLink.includes('/invite?code=FC9001') &&
+      r.json.balance.coin === coinBeforeIdChange);
+    r = await call('GET', '/api/admin/user-lookup?q=FC1001', null, AK);
+    check('purani ID search se wahi user nayi ID ke sath mila',
+      r.json.user.id === 'user-1' && r.json.user.funId === 'FC9001');
+    r = await call('GET', '/api/admin/rooms', null, AK);
+    check('id change ke baad room host wahi raha',
+      r.json.some((room) => room.id === roomId &&
+        room.hostId === 'user-1'));
+    r = await call('GET',
+      '/api/admin/wallet/transactions?q=FC9001', null, AK);
+    check('ledger record nayi ID par aa gaye',
+      r.json.items.length > 0 &&
+      r.json.items.every((t) => t.funId === 'FC9001'));
+    r = await call('GET', '/api/admin/audit-logs', null, AK);
+    check('id change audit log me wajah ke sath',
+      r.json.items.some((a) => a.action === 'fun_id_change' &&
+        a.oldValue === 'FC1001' && a.newValue &&
+        a.newValue.funId === 'FC9001' &&
+        a.newValue.reason === 'khaas ID test'));
+    r = await call('POST', '/api/admin/fun-id-change',
+      { funId: 'FC8888', newFunId: 'FC1001', reason: 'test' }, AK);
+    check('purani ID dusre user ko nahi milti', r.status === 400);
+    r = await call('POST', '/api/admin/fun-id-change',
+      { funId: 'FC9001', newFunId: 'FC1001', reason: 'test wapas' }, AK);
+    check('apni purani ID par wapas ho gaya',
+      r.status === 200 && r.json.newFunId === 'FC1001' &&
+      r.json.previousFunIds.includes('FC9001'));
+    r = await call('GET', '/api/me');
+    check('wapas FC1001 profile+invite link me',
+      r.json.user.funId === 'FC1001' &&
+      r.json.user.inviteLink.includes('/invite?code=FC1001'));
     r = await call('POST', '/api/admin/users/guest-1/ban',
       { durationHours: 24, reason: 'test temporary' }, AK);
     check('account temporary ban status',
@@ -1088,22 +1216,40 @@ function check(name, ok) {
     check('wallet coin+gems+totals+conversion rate',
       typeof r.json.coin === 'number' && typeof r.json.gems === 'number' &&
       r.json.conversion.gems === 1000000 &&
-      r.json.conversion.coins === 60000 &&
+      r.json.conversion.coins === 600000 &&
+      r.json.gemsClaimStep === 0 &&
       r.json.luckyGiftEnabled === false);
+    // Earn Gems naya hisaab (2026-12-25): 1000K Gems = 600K Coin,
+    // claim ek ke baad ek, ho gaya to dobara nahi.
+    if (r.json.gems < 1000000) {
+      await call('POST', '/api/admin/wallet/adjust', {
+        userId: user.funId, amount: 200000, reason: 'gems test',
+      }, { 'X-Admin-Key': 'test-admin' });
+      await call('POST', '/api/gifts/send', {
+        receiverId: user.id, giftId: 'gift:castle', qty: 2, roomId,
+      });
+      r = await call('GET', '/api/me/wallet');
+    }
     const gemsBefore = r.json.gems;
     const coinBeforeConv = r.json.coin;
     r = await call('POST', '/api/me/wallet/convert-gems',
-      { gems: 100000 }, { 'Idempotency-Key': 'conv-test-1' });
-    check('gems conversion 100000 gems = 6000 coin',
-      r.json.ok === true && r.json.coinsAdded === 6000 &&
-      r.json.balance.gems === gemsBefore - 100000 &&
-      r.json.balance.coin === coinBeforeConv + 6000);
+      { gems: 100000 }, { 'Idempotency-Key': 'conv-test-old' });
+    check('purana 100K gems claim band', r.status === 400);
     r = await call('POST', '/api/me/wallet/convert-gems',
-      { gems: 100000 }, { 'Idempotency-Key': 'conv-test-1' });
+      { gems: 1000000 }, { 'Idempotency-Key': 'conv-test-1' });
+    check('gems conversion 1000K gems = 600K coin',
+      r.json.ok === true && r.json.coinsAdded === 600000 &&
+      r.json.gemsClaimStep === 1 &&
+      r.json.balance.gems === gemsBefore - 1000000 &&
+      r.json.balance.coin === coinBeforeConv + 600000);
+    r = await call('POST', '/api/me/wallet/convert-gems',
+      { gems: 1000000 }, { 'Idempotency-Key': 'conv-test-1' });
     check('duplicate conversion dobara coin nahi',
-      r.json.balance.coin === coinBeforeConv + 6000);
-    r = await call('POST', '/api/me/wallet/convert-gems', { gems: 50000 });
-    check('100000 se kam conversion band', r.status === 400);
+      r.json.balance.coin === coinBeforeConv + 600000);
+    r = await call('POST', '/api/me/wallet/convert-gems',
+      { gems: 1000000 }, { 'Idempotency-Key': 'conv-test-2' });
+    check('claim ho gaya milestone dobara nahi, agla 2000K',
+      r.status === 400);
     r = await call('POST', '/api/gifts/send', {
       receiverId: user.id, giftId: 'gift:rose', qty: 1, roomId,
       lucky: true,
@@ -1282,6 +1428,46 @@ function check(name, ok) {
       r.json.currentBox === 2 && r.json.fillCost === 20000 &&
       r.json.filledCoin === 10000 &&
       r.json.pendingBursts.some((b) => b.boxNo === 10));
+    // Treasure popup: kis kis ko kya mila record me hai.
+    r = await call('GET', `/api/rooms/${treasureRoomId}/treasure`, null, freshAuth);
+    check('treasure lastBurst + claims kis ko kya mila',
+      !!r.json.lastBurst && Array.isArray(r.json.recentBursts) &&
+      r.json.recentBursts.some((b) => (b.claims || [])
+        .some((c) => c.userId === 'fresh-1' && c.coin === 1000)));
+    // Ek combined live call: seat + chat + battle + treasure.
+    r = await call('GET', `/api/rooms/${treasureRoomId}/live`, null, freshAuth);
+    check('live ek call me seat/chat/battle/treasure',
+      Array.isArray(r.json.seats) && Array.isArray(r.json.chat) &&
+      'battle' in r.json && !!r.json.treasure &&
+      r.json.treasure.currentBox === 2);
+    // Broad Level: is broad me kul 570K gift coin = Lv10,
+    // agla Lv11 kul 660K par, 90K baki.
+    r = await call('GET', `/api/rooms/${treasureRoomId}/broad-level`, null, freshAuth);
+    check('broad level 570K par Lv10, agla 660K, 90K baki',
+      r.json.level === 10 && r.json.nextLevel === 11 &&
+      r.json.totalCoin === 570000 && r.json.nextNeed === 660000 &&
+      r.json.remainingCoin === 90000);
+    // Daily Broad Task: 5 din chakkar, aaj ka hi target/gift x.
+    r = await call('GET', `/api/rooms/${treasureRoomId}/daily-task`, null, freshAuth);
+    check('daily broad task aaj ka target + gift x + reward',
+      r.json.cycleDay >= 1 && r.json.cycleDay <= 5 &&
+      [100000, 250000, 500000].includes(r.json.targetCoins) &&
+      [10000, 20000, 50000].includes(r.json.rewardCoins) &&
+      r.json.giftQty * r.json.giftPrice >= r.json.targetCoins &&
+      r.json.leftCoins === Math.max(0, r.json.targetCoins - r.json.doneCoins));
+    const taskInfo = r.json;
+    r = await call('POST', `/api/rooms/${treasureRoomId}/daily-task/claim`, {});
+    check('daily task claim sirf host karega', r.status === 403);
+    r = await call('POST', `/api/rooms/${treasureRoomId}/daily-task/claim`, {}, freshAuth);
+    if (taskInfo.complete) {
+      check('daily task host claim coin + wallpaper jawab',
+        r.json.ok === true && r.json.coin === taskInfo.rewardCoins &&
+        'wallpaper' in r.json);
+      r = await call('POST', `/api/rooms/${treasureRoomId}/daily-task/claim`, {}, freshAuth);
+      check('daily task dobara claim band', r.status === 400);
+    } else {
+      check('daily task adhura claim band coin nahi', r.status === 400);
+    }
     // Level hisaab: Lv1 10K, Lv2 kul 30K, Lv3 kul 60K ...
     // Fresh ne 20K + 550K = 570K gift kiya: Lv10 kul 550K par
     // khula, Lv11 kul 660K par khulega.

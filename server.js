@@ -335,6 +335,40 @@ function seedContent() {
       });
     }
   }
+  // 10 Entry Effect (user 2026-12-25, point 26): Admin panel par
+  // Entry Effects option nahi tha. App Store ENTRY EFFECTS tab
+  // kind='entry' mangta hai (store_page.dart), isliye catalog
+  // kind wahi hai; metadata category 'entry_effect' hai.
+  // Photo server par pehle se maujood clear PNG (gifts_20 /
+  // gifts_lucky) hi reuse hai — nayi photo upload nahi, aur
+  // /assets allowlist me ye pehle se khulti hain. Keemat
+  // 10,000-100,000 Coin, Admin baad me badal sakta hai.
+  const entryEffects = [
+    ['rocket_entry', 'Rocket Entry', 'gifts_20/rocket.png', 10000],
+    ['royal_crown_entry', 'Royal Crown Entry', 'gifts_20/crown.png', 15000],
+    ['sports_car_entry', 'Sports Car Entry', 'gifts_20/car.png', 20000],
+    ['castle_entry', 'Castle Entry', 'gifts_20/castle.png', 25000],
+    ['golden_rocket_entry', 'Golden Rocket Entry',
+      'gifts_lucky/luxury-golden-rocket.png', 30000],
+    ['royal_peacock_entry', 'Royal Peacock Entry',
+      'gifts_lucky/luxury-royal-peacock.png', 40000],
+    ['golden_phoenix_entry', 'Golden Phoenix Entry',
+      'gifts_lucky/luxury-golden-phoenix.png', 50000],
+    ['crystal_castle_entry', 'Crystal Castle Entry',
+      'gifts_lucky/luxury-crystal-castle.png', 60000],
+    ['private_jet_entry', 'Private Jet Entry',
+      'gifts_lucky/luxury-private-jet.png', 75000],
+    ['diamond_crown_entry', 'Diamond Crown Entry',
+      'gifts_lucky/luxury-diamond-crown.png', 100000],
+  ];
+  for (const [id, name, assetKey, price] of entryEffects) {
+    items.push({
+      id: `entry:${id}`, kind: 'entry', name,
+      asset_key: assetKey,
+      price_coin: price, price_diamond: price / 2, status: 'published',
+      metadata: { pack: 'entry_effect_10', category: 'entry_effect' },
+    });
+  }
   return items;
 }
 
@@ -848,6 +882,29 @@ function loadDb() {
     db.bubbleSampleV3 = true;
     saveDb();
   }
+  // 10 Entry Effect (user 2026-12-25, point 26): purane data par
+  // bhi ek baar Published jud jayein, taaki Admin panel ke Entry
+  // Effects tab aur app Store ENTRY EFFECTS tab dono me dikhein.
+  // Ek baar ki migration — baad me Admin Draft/Disabled kare ya
+  // keemat badle to server restart par wapas nahi hoga.
+  if (!db.entryEffectsPublishedV1) {
+    for (const seed of seedContent().filter(
+      (c) => c.metadata && c.metadata.pack === 'entry_effect_10')) {
+      const item = db.content.find((c) => c.id === seed.id);
+      if (!item) db.content.push(seed);
+      else {
+        item.kind = seed.kind; item.name = seed.name;
+        item.asset_key = seed.asset_key; item.metadata = seed.metadata;
+        if (!(item.price_coin > 0)) {
+          item.price_coin = seed.price_coin;
+          item.price_diamond = seed.price_diamond;
+        }
+        if (item.status !== 'disabled') item.status = 'published';
+      }
+    }
+    db.entryEffectsPublishedV1 = true;
+    saveDb();
+  }
   // 20 naye gift (user 2026-12-24): purane gift poori tarah hata
   // kar yahi 20, keemat 20,000-50,000 Coin. Ek baar ki migration
   // hai — baad me Admin keemat badle ya OFF kare to server restart
@@ -948,6 +1005,7 @@ function loadDb() {
 // Turant, pakka save: pehle debounce tha — server band/redeploy ho
 // jaye to aakhri badlav (DP, naam, coin) file me pahuncha hi nahi
 // tha. Ab har badlav usi pal disk par, backup copy ke sath.
+let lastBackupAt = 0;
 function saveDb() {
   try {
     fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
@@ -956,7 +1014,11 @@ function saveDb() {
     fs.writeSync(fd, JSON.stringify(db));
     fs.fsyncSync(fd);
     fs.closeSync(fd);
-    if (fs.existsSync(DB_PATH)) {
+    // Speed (user: app slow): poori DB ki backup copy har save par
+    // server ko rok deti thi. Asli save har baar pakka hota hai,
+    // backup copy 60 second me ek baar hi banti hai.
+    if (fs.existsSync(DB_PATH) && Date.now() - lastBackupAt > 60000) {
+      lastBackupAt = Date.now();
       try { fs.copyFileSync(DB_PATH, `${DB_PATH}.bak`); } catch (_) {}
     }
     fs.renameSync(tmp, DB_PATH);
@@ -1573,8 +1635,12 @@ function claimInvite(user, codeRaw) {
   // purani ID baad me kisi ka code laga kar inaam nahi le sakti.
   const ageMs = Date.now() - Date.parse(user.createdAt || 0);
   if (!(ageMs >= 0 && ageMs < 7 * 24 * 3600000)) return null;
+  // Purana invite link (purani Fun ID wala code) bhi usi inviter
+  // par jayega — ID badalne se purane link nahi tutenge.
   const inviter = db.users.find((x) =>
-    String(x.funId || '').toUpperCase() === code);
+    String(x.funId || '').toUpperCase() === code ||
+    previousFunIdsOf(x).some(
+      (old) => String(old).toUpperCase() === code));
   if (!inviter || inviter.id === user.id) return null;
   const claimDate = dubaiDate();
   const rec = { id: uid(), inviterId: inviter.id, inviteeId: user.id,
@@ -2173,6 +2239,7 @@ function pubUser(u, own, viewer) {
       createdAt: u.createdAt || '', privacy: priv,
       receivedGiftCoin: badge.receivedGiftCoin,
       deleteRequestedAt: u.deleteRequestedAt || '',
+      previousFunIds: previousFunIdsOf(u),
       ...inviteStats(u) } : {}),
   };
 }
@@ -2190,7 +2257,7 @@ function findOrCreateUser({ email, name, avatarUrl, googleSub }) {
   if (!u) {
     db.seq += 1;
     let funId = `FC${db.seq}${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-    while (db.users.some((x) => x.funId === funId)) {
+    while (funIdOwner(funId, '')) {
       funId = `FC${db.seq}${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
     }
     u = {
@@ -2286,12 +2353,133 @@ function normalizeTreasure(room) {
   while (t.filledCoin >= t.fillCost) {
     t.filledCoin -= t.fillCost;
     t.bursts.push({
-      burstId: uid(), boxNo: t.currentBox, roomId: room.id, claimedBy: [],
+      burstId: uid(), boxNo: t.currentBox, roomId: room.id,
+      claimedBy: [], claims: [], openedAt: now(),
     });
     t.currentBox = (t.currentBox % 10) + 1;
     t.fillCost = treasureTarget(t.currentBox);
   }
   return t;
+}
+// Treasure burst ki saaf jaankari: kis kis ko kya mila (popup).
+function burstInfo(b) {
+  return {
+    burstId: b.burstId, boxNo: b.boxNo, openedAt: b.openedAt || '',
+    claims: (b.claims || []).map((c) => ({
+      userId: c.userId, name: c.name, avatarUrl: c.avatarUrl || '',
+      coin: c.coin || 1000, itemName: c.itemName || '',
+      itemKind: c.itemKind || '',
+    })),
+  };
+}
+function treasureInfo(room, meId) {
+  const t = room.treasure;
+  const last = t.bursts.length ? t.bursts[t.bursts.length - 1] : null;
+  return {
+    currentBox: t.currentBox, filledCoin: t.filledCoin,
+    fillCost: t.fillCost,
+    pendingBursts: t.bursts
+      .filter((b) => !(b.claimedBy || []).includes(meId))
+      .map((b) => ({ burstId: b.burstId, boxNo: b.boxNo })),
+    lastBurst: last ? burstInfo(last) : null,
+    // Popup ke liye: jin burst par claim hua hai wo pehle,
+    // fir aakhri burst — kis kis ko kya mila hamesha dikhe.
+    recentBursts: [
+      ...t.bursts.filter((b) => (b.claims || []).length).slice(-4),
+      ...(last && !(last.claims || []).length ? [last] : []),
+    ].map(burstInfo),
+  };
+}
+// Broad Level (user 2026-12-25): user level jaisa hisaab, broad
+// me lage kul gift coin par. Lv1=10K, har level +10K kadam
+// (levelNeed wahi purana). Reward preview store ke asli sabse
+// saste paid wallpaper/frame se — server par level-reward
+// config abhi nahi hai, isliye nakli claim nahi banta.
+function broadLevelInfo(req, room) {
+  const total = (db.giftLog || []).reduce((sum, g) =>
+    g.roomId === room.id ? sum + (g.coinValue || 0) : sum, 0);
+  let level = 0;
+  while (level < 100 && total >= levelNeed(level + 1)) level += 1;
+  const currentNeed = levelNeed(level);
+  const nextNeed = level >= 100 ? levelNeed(100) : levelNeed(level + 1);
+  const preview = (kind) => {
+    const item = (db.content || [])
+      .filter((c) => c.kind === kind && c.status === 'published' &&
+        (c.price_coin || 0) > 0)
+      .sort((a, b) => (a.price_coin || 0) - (b.price_coin || 0))[0];
+    return item ? {
+      id: item.id, name: item.name, priceCoin: item.price_coin || 0,
+      assetUrl: contentAssetUrl(req, item),
+    } : null;
+  };
+  return {
+    level, nextLevel: Math.min(100, level + 1), totalCoin: total,
+    currentNeed, nextNeed,
+    remainingCoin: Math.max(0, nextNeed - total),
+    progress: nextNeed > currentNeed
+      ? Math.max(0, Math.min(1, (total - currentNeed) /
+          (nextNeed - currentNeed))) : 1,
+    wallpaper: preview('wallpaper'), frame: preview('frame'),
+  };
+}
+// Daily Broad Task (user 2026-12-25): 5 din ka chakkar —
+// 2 din 100K, 2 din 250K, 1 din 500K gift coin target.
+// Saamne wahi gift jo marna hai uske x ke sath: 100K par
+// Rose x5, 250K par Castle x5, 500K par Castle x10
+// (keemat catalog se, x = target / keemat upar ki ore).
+// Host ko free coin (10K / 20K / 50K) + paid wallpaper free.
+const DAILY_TASK_CYCLE = [
+  { targetCoins: 100000, rewardCoins: 10000, giftId: 'gift:rose' },
+  { targetCoins: 100000, rewardCoins: 10000, giftId: 'gift:rose' },
+  { targetCoins: 250000, rewardCoins: 20000, giftId: 'gift:castle' },
+  { targetCoins: 250000, rewardCoins: 20000, giftId: 'gift:castle' },
+  { targetCoins: 500000, rewardCoins: 50000, giftId: 'gift:castle' },
+];
+function dailyTaskInfo(room) {
+  const today = dubaiDate();
+  const [y, m, d] = today.split('-').map(Number);
+  const epochDay = Math.floor(Date.UTC(y, m - 1, d) / 86400000);
+  const cycleDay = ((epochDay % 5) + 5) % 5; // 0..4
+  const plan = DAILY_TASK_CYCLE[cycleDay];
+  const gift = (db.gifts || []).find((g) => g.id === plan.giftId) ||
+    (db.gifts || []).filter((g) => g.enabled !== false &&
+      !String(g.category || '').startsWith('lucky_'))
+      .sort((a, b) => (a.priceCoin || 0) - (b.priceCoin || 0))[0];
+  const price = gift ? (gift.priceCoin || 0) : 0;
+  const giftQty = price > 0 ? Math.ceil(plan.targetCoins / price) : 0;
+  let doneCoins = 0; let doneQty = 0;
+  for (const g of db.giftLog || []) {
+    if (g.roomId === room.id && gift && g.giftId === gift.id &&
+        dubaiDate(g.createdAt) === today) {
+      doneCoins += g.coinValue || 0;
+      doneQty += g.qty || 1;
+    }
+  }
+  return {
+    date: today, cycleDay: cycleDay + 1, cycleDays: 5,
+    targetCoins: plan.targetCoins, rewardCoins: plan.rewardCoins,
+    giftId: gift ? gift.id : '', giftName: gift ? gift.name : '',
+    giftPrice: price, giftQty, doneCoins, doneQty,
+    leftCoins: Math.max(0, plan.targetCoins - doneCoins),
+    leftQty: Math.max(0, giftQty - doneQty),
+    complete: doneCoins >= plan.targetCoins,
+    claimed: room.dailyTaskClaimDate === today,
+    hostId: room.hostId,
+  };
+}
+// Earn Gems (user 2026-12-25): 1000K Gems se shuru, sab me ek
+// 0 extra — 1,000,000 Gems = 600,000 Coin. Claim ek ke baad
+// ek: jo claim ho gaya dobara nahi, agla hi khulega.
+const GEMS_STEP = 1000000;
+function gemsClaimStepOf(u) {
+  if (!Number.isFinite(u.gemsClaimStep)) {
+    const converted = (db.walletTx || [])
+      .filter((t) => t.userId === u.id && t.type === 'GEMS_CONVERSION' &&
+        t.currency === 'gems')
+      .reduce((a, t) => a - (t.amount || 0), 0);
+    u.gemsClaimStep = Math.floor(converted / GEMS_STEP);
+  }
+  return u.gemsClaimStep;
 }
 function ensureSeats(room) {
   if (!room) return room;
@@ -2359,13 +2547,38 @@ function controlPresent(room) {
 }
 const roomById = (id) => ensureSeats(db.rooms.find((r) => r.id === id));
 const userById = (id) => db.users.find((u) => u.id === id);
+// Fun ID badalna (user 2026-12-25, point 25): andar ki asli ID
+// (u.id, uuid) kabhi nahi badalti — room host/members/seats,
+// relations, invites, ledger, gift log sab usi se jude hain, isliye
+// wo apne aap sahi rehte hain. Fun ID sirf public pehchan hai.
+// Purani Fun ID previousFunIds me alias bankar rehti hai: purana
+// invite link / purani ID search usi user par jayegi, aur purani
+// ID kisi dusre user ko kabhi nahi milegi (nakal rokne ke liye).
+const FUN_ID_RE = /^FC[A-Z0-9]{1,10}$/;
+function previousFunIdsOf(u) {
+  return (u && Array.isArray(u.previousFunIds)) ? u.previousFunIds : [];
+}
+function funIdOwner(funId, exceptUserId) {
+  const want = String(funId || '').trim().toUpperCase();
+  if (!want) return null;
+  return db.users.find((u) => u.id !== exceptUserId &&
+    (String(u.funId || '').toUpperCase() === want ||
+     previousFunIdsOf(u).some(
+       (x) => String(x).toUpperCase() === want))) || null;
+}
 // Admin kisi user ko ID / Fun ID / pura naam / email — kisi se bhi dhundh sake.
+// Purani Fun ID (alias) se bhi wahi user milega.
 function findUserRef(ref) {
   const q = String(ref || '').trim();
   if (!q) return null;
   const low = q.toLowerCase();
-  return db.users.find((u) => u.id === q || u.funId === q ||
-    u.name === q || (u.email && u.email.toLowerCase() === low)) || null;
+  const up = q.toUpperCase();
+  return db.users.find((u) => u.id === q ||
+      String(u.funId || '').toUpperCase() === up) ||
+    db.users.find((u) => previousFunIdsOf(u).some(
+      (x) => String(x).toUpperCase() === up)) ||
+    db.users.find((u) => u.name === q ||
+      (u.email && u.email.toLowerCase() === low)) || null;
 }
 // Official Message / System Notice: sab ko ya ek user ko.
 // Padhna har user ka alag hisaab (readBy), ek ke padhne se dusre ka
@@ -3053,8 +3266,13 @@ const server = http.createServer(async (req, res) => {
           user: pubUser(me, true), balance: balance(me),
           snapshot: accountSnapshot(me) });
       }
+      // Admin ne Fun ID badli ho to phone ke purane snapshot se
+      // purani ID wapas nahi aayegi (previousFunIds wala guard).
       if (snap.funId && snap.funId !== me.funId &&
-          !db.users.some((x) => x.id !== me.id && x.funId === snap.funId)) {
+          !previousFunIdsOf(me).some(
+            (x) => String(x).toUpperCase() ===
+              String(snap.funId).toUpperCase()) &&
+          !funIdOwner(snap.funId, me.id)) {
         me.funId = snap.funId;
       }
       if (snap.name) me.name = snap.name;
@@ -3118,13 +3336,15 @@ const server = http.createServer(async (req, res) => {
         totalGemsEarned: sum((t) => t.currency === 'gems' && t.amount > 0),
         totalGemsConverted: -sum((t) => t.type === 'GEMS_CONVERSION' &&
           t.currency === 'gems'),
-        conversion: { gems: 1000000, coins: 60000 },
+        conversion: { gems: GEMS_STEP, coins: GEMS_STEP * 6 / 10 },
+        gemsClaimStep: gemsClaimStepOf(me),
         luckyGiftEnabled: !!(db.luckyGift && db.luckyGift.enabled &&
           luckyConfigValid(db.luckyGift)),
         snapshot: accountSnapshot(me),
       });
     }
-    // Gems -> Coins: 1,000,000 Gems = 60,000 Coins, atomic, duplicate band.
+    // Gems -> Coins (user 2026-12-25): 1000K Gems = 600K Coins,
+    // ek ke baad ek claim — jo ho gaya dobara nahi milega.
     if (pathName === '/api/me/wallet/convert-gems' && method === 'POST') {
       if (!needAuth()) return;
       if (rateLimited(`convert:${me.id}`, 20, 60000)) {
@@ -3133,23 +3353,27 @@ const server = http.createServer(async (req, res) => {
       const convIdem = idemGet(req, `convert:${me.id}`);
       if (convIdem) return send(res, convIdem.status, convIdem.json);
       const gems = parseInt(body.gems, 10) || 0;
-      if (gems < 100000 || gems % 100000 !== 0) {
+      const step = gemsClaimStepOf(me);
+      const nextTarget = (step + 1) * GEMS_STEP;
+      if (gems !== nextTarget) {
         return err(res, 400,
-          'Convert at least 100,000 Gems, in multiples of 100,000.');
+          `Next claim is ${nextTarget.toLocaleString('en-IN')} Gems. ` +
+          'Claimed milestones cannot be claimed again.');
       }
       if ((me.gems || 0) < gems) {
         return err(res, 400, 'Not enough Gems. Nothing was converted.');
       }
-      const coins = gems * 6 / 100;
+      const coins = gems * 6 / 10;
+      me.gemsClaimStep = step + 1;
       changeGems(me, -gems, 'GEMS_CONVERSION', 'Gems to Coins', '',
         { gemsAmount: gems });
       changeCoin(me, coins, 'GEMS_CONVERSION', 'Gems to Coins', '', '',
         { gemsAmount: gems });
-      if (gems >= 5000000) {
+      if (gems >= 50000000) {
         securityAlert('large_gems_conversion', me.id, `${gems} gems`);
       }
       const out = { ok: true, gemsConverted: gems, coinsAdded: coins,
-        balance: balance(me) };
+        gemsClaimStep: me.gemsClaimStep, balance: balance(me) };
       idemPut(req, `convert:${me.id}`, 200, out);
       saveDb();
       return send(res, 200, out);
@@ -3418,8 +3642,9 @@ const server = http.createServer(async (req, res) => {
     if ((pathName === '/api/me/frames' || pathName === '/api/me/inventory') &&
         method === 'GET') {
       if (!needAuth()) return;
-      const kind = url.searchParams.get('kind') ||
+      const kindRaw = url.searchParams.get('kind') ||
         (pathName.endsWith('frames') ? 'frame' : '');
+      const kind = kindRaw === 'entry_effect' ? 'entry' : kindRaw;
       return send(res, 200, (me.inventory || [])
         .filter((i) => !kind || i.kind === kind)
         .map((i) => ({
@@ -3481,7 +3706,10 @@ const server = http.createServer(async (req, res) => {
 
     // ---------- Content / gifts catalog ----------
     if (pathName === '/api/content/manifest' && method === 'GET') {
-      const kind = url.searchParams.get('kind') || '';
+      // App Store ENTRY EFFECTS tab kind='entry' mangta hai;
+      // 'entry_effect' naam se mange to bhi wahi list milegi.
+      const kindRaw = url.searchParams.get('kind') || '';
+      const kind = kindRaw === 'entry_effect' ? 'entry' : kindRaw;
       const items = db.content
         .filter((c) => c.status === 'published' && (!kind || c.kind === kind))
         .map((c) => ({
@@ -3581,6 +3809,7 @@ const server = http.createServer(async (req, res) => {
       }
       const room = giftRoom;
       if (room && !room.firstGiftAt) room.firstGiftAt = now();
+      const treasureOpened = [];
       let battleGift = false;
       let battleReceivedCoin = 0;
       let giftBattleId = '';
@@ -3588,10 +3817,20 @@ const server = http.createServer(async (req, res) => {
         room.treasure.filledCoin += total;
         while (room.treasure.filledCoin >= room.treasure.fillCost) {
           room.treasure.filledCoin -= room.treasure.fillCost;
-          room.treasure.bursts.push({
+          const openedBurst = {
             burstId: uid(), boxNo: room.treasure.currentBox,
-            roomId: room.id, claimedBy: [],
+            roomId: room.id, claimedBy: [], claims: [],
+            openedAt: now(),
+          };
+          room.treasure.bursts.push(openedBurst);
+          treasureOpened.push({
+            burstId: openedBurst.burstId, boxNo: openedBurst.boxNo,
           });
+          // Purane burst list bina seema badhti thi (DB slow):
+          // aakhri 50 hi rakho, naya claim hamesha inhi me hota hai.
+          if (room.treasure.bursts.length > 50) {
+            room.treasure.bursts = room.treasure.bursts.slice(-50);
+          }
           room.treasure.currentBox =
             (room.treasure.currentBox % 10) + 1;
           room.treasure.fillCost =
@@ -3669,7 +3908,8 @@ const server = http.createServer(async (req, res) => {
         selfGift, lucky, luckyResult, returnedCoins, gemsCredit,
         receiverGems: receiver.gems || 0,
         level: lvlAfter.level, levelIcon: lvlAfter.icon,
-        levelCoinSent: lvlAfter.total, levelNextNeed: lvlAfter.nextNeed };
+        levelCoinSent: lvlAfter.total, levelNextNeed: lvlAfter.nextNeed,
+        treasureOpened };
       idemPut(req, `gift:${me.id}`, 200, giftOut);
       saveDb();
       return send(res, 200, giftOut);
@@ -3926,8 +4166,9 @@ const server = http.createServer(async (req, res) => {
         const msg = { id: uid(), userId: me.id, body: text, createdAt: now() };
         // Equip wala chat bubble comment ke sath jayega taaki
         // dusre user ko bhi wahi bubble + comment dikhe.
-        // Sticker/gift/audio token par bubble nahi lagega.
-        const isToken = /^\[(sticker|emoji|audio-emoji|gift-fly|hindi-sticker):/.test(text);
+        // Sticker ka background bhi wahi bubble hoga (user
+        // 2026-12-25); sirf audio-emoji/gift token par nahi.
+        const isToken = /^\[(audio-emoji|gift-fly):/.test(text);
         if (!isToken && me.equippedBubbleId &&
             (me.inventory || []).some(
               (i) => i.itemId === me.equippedBubbleId)) {
@@ -4047,13 +4288,74 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { configured: true, ...mintVoiceToken(room, me) });
       }
       if (sub === '/treasure' && method === 'GET') {
+        return send(res, 200, treasureInfo(room, me.id));
+      }
+      // Speed (user: app slow): seat + comment + battle + treasure
+      // ek hi call me — pehle har second 2-3 alag call jati thi.
+      if (sub === '/live' && method === 'GET') {
+        if (!(room.bans || []).includes(me.id)) {
+          room.members[me.id] = now();
+        }
+        if (cleanupRoom(room)) saveDb();
         return send(res, 200, {
-          currentBox: room.treasure.currentBox,
-          filledCoin: room.treasure.filledCoin,
-          fillCost: room.treasure.fillCost,
-          pendingBursts: room.treasure.bursts
-            .filter((b) => !b.claimedBy.includes(me.id))
-            .map((b) => ({ burstId: b.burstId, boxNo: b.boxNo })),
+          seats: room.seats,
+          chat: room.chat.slice(-80).map((m) => {
+            const bubble = m.bubbleId
+              ? db.content.find((c) => c.id === m.bubbleId) : null;
+            return {
+              ...m,
+              bubbleUrl: m.bubbleAssetKey
+                ? contentAssetUrl(req, { asset_key: m.bubbleAssetKey }) : '',
+              bubbleBg: m.bubbleBg || (bubble && bubble.metadata &&
+                bubble.metadata.bg_color) || '',
+              bubbleTextColor: m.bubbleTextColor || (bubble &&
+                bubble.metadata && bubble.metadata.text_color) || '',
+            };
+          }),
+          battle: battleForRoom(room),
+          treasure: treasureInfo(room, me.id),
+        });
+      }
+      if (sub === '/broad-level' && method === 'GET') {
+        return send(res, 200, broadLevelInfo(req, room));
+      }
+      if (sub === '/daily-task' && method === 'GET') {
+        return send(res, 200, dailyTaskInfo(room));
+      }
+      if (sub === '/daily-task/claim' && method === 'POST') {
+        if (room.hostId !== me.id) {
+          return err(res, 403,
+            'Only the Host can claim the Daily Broad Task reward.');
+        }
+        const info = dailyTaskInfo(room);
+        if (info.claimed) {
+          return err(res, 400, 'Already claimed today.');
+        }
+        if (!info.complete) {
+          return err(res, 400,
+            'Daily Broad Task is not complete yet. No coins were added.');
+        }
+        room.dailyTaskClaimDate = info.date;
+        changeCoin(me, info.rewardCoins, 'reward', 'Daily Broad Task');
+        // Host ko paid wallpaper free: store ka sabse sasta paid
+        // wallpaper jo abhi uske paas nahi hai, inventory me.
+        me.inventory = me.inventory || [];
+        const wp = (db.content || [])
+          .filter((c) => c.kind === 'wallpaper' &&
+            c.status === 'published' && (c.price_coin || 0) > 0 &&
+            !me.inventory.some((i) => i.itemId === c.id))
+          .sort((a, b) => (a.price_coin || 0) - (b.price_coin || 0))[0];
+        if (wp) {
+          me.inventory.push({ itemId: wp.id, kind: wp.kind, at: now() });
+        }
+        saveDb();
+        return send(res, 200, {
+          ok: true, coin: info.rewardCoins, balance: balance(me),
+          wallpaper: wp ? {
+            id: wp.id, name: wp.name, priceCoin: wp.price_coin || 0,
+            assetUrl: contentAssetUrl(req, wp),
+          } : null,
+          task: dailyTaskInfo(room),
         });
       }
       if (sub === '/battles/active' && method === 'GET') {
@@ -4147,12 +4449,22 @@ const server = http.createServer(async (req, res) => {
           if (freeItem) {
             me.inventory.push({ itemId: freeItem.id, kind: freeItem.kind, at: now() });
           }
+          // Kis kis ko kya mila — sab ko popup me dikhega.
+          burst.claims = burst.claims || [];
+          burst.claims.push({
+            userId: me.id, name: me.name, avatarUrl: me.avatarUrl || '',
+            coin: 1000,
+            itemName: freeItem ? freeItem.name : '',
+            itemKind: freeItem ? freeItem.kind : '',
+            at: now(),
+          });
           saveDb();
           return send(res, 200, {
             ok: true, coin: 1000, balance: balance(me),
             rewardItemId: freeItem ? freeItem.id : '',
             rewardItemKind: freeItem ? freeItem.kind : '',
             rewardItemName: freeItem ? freeItem.name : '',
+            burst: burstInfo(burst),
           });
         }
       }
@@ -4165,7 +4477,10 @@ const server = http.createServer(async (req, res) => {
       const q = (url.searchParams.get('q') || '').toLowerCase();
       return send(res, 200, db.users
         .filter((u) => u.id !== me.id &&
-          (u.name.toLowerCase().includes(q) || u.funId.toLowerCase() === q))
+          (u.name.toLowerCase().includes(q) ||
+           String(u.funId || '').toLowerCase() === q ||
+           previousFunIdsOf(u).some(
+             (x) => String(x).toLowerCase() === q)))
         .slice(0, 30).map((u) => pubUser(u)));
     }
     const userMatch = pathName.match(/^\/api\/users\/([^/]+)(\/(follow|unfollow|following|followers|received-gifts))?$/);
@@ -5586,6 +5901,7 @@ const server = http.createServer(async (req, res) => {
           banType: u.banType || '', banReason: u.banReason || '',
           banExpiresAt: u.banExpiresAt || '', isAgency: !!u.isAgency,
           agencyName: u.agencyName || '', createdAt: u.createdAt,
+          previousFunIds: previousFunIdsOf(u),
         })));
       }
       // Coin Dalna page: ID/naam dalte hi user ka naam + DP dikhane ke liye.
@@ -5741,6 +6057,90 @@ const server = http.createServer(async (req, res) => {
           oldEmail ? 'old-email' : '', `new-email:${reason}`);
         saveDb();
         return send(res, 200, { ok: true, funId: target.funId });
+      }
+      // Fun ID change sirf Super Admin (user 2026-12-25, point 25):
+      // nayi ID FC se shuru, unique (kisi ki purani ID bhi nahi),
+      // reason zaroori, audit record pakka. Andar ki asli ID
+      // (uuid) nahi badalti, isliye room/relation/invite/ledger
+      // ke asli jod waise hi rehte hain; jaha Fun ID ki copy
+      // rakhi hai (wallet ledger, agency transfer/request, invite
+      // code) waha nayi ID likh jati hai. Purani ID alias bankar
+      // rehti hai — purana invite link/search usi user par jayega.
+      if (pathName === '/api/admin/fun-id-change' && method === 'POST') {
+        if (adminRole !== 'super_admin') {
+          return err(res, 403, 'Only Super Admin can change a Fun ID.');
+        }
+        const target = userById(body.userId || '') ||
+          findUserRef(body.userId || body.funId || body.query ||
+            body.currentFunId || '');
+        if (!target) return err(res, 404, 'User not found.');
+        const newFunId = String(body.newFunId || body.newId || '')
+          .trim().toUpperCase();
+        const reason = String(body.reason || '').trim().slice(0, 200);
+        if (!FUN_ID_RE.test(newFunId)) {
+          return err(res, 400,
+            'Nayi Fun ID FC se shuru karo, uske baad 1-10 akshar/ank ' +
+            '(jaise FC1002). Kuch nahi badla.');
+        }
+        if (!reason) {
+          return err(res, 400,
+            'ID badalne ki wajah (reason) likhna zaroori hai. Kuch nahi badla.');
+        }
+        const oldFunId = String(target.funId || '').toUpperCase();
+        if (newFunId === oldFunId) {
+          return err(res, 400, 'Ye ID pehle se isi user ki hai. Kuch nahi badla.');
+        }
+        if (funIdOwner(newFunId, target.id)) {
+          return err(res, 400,
+            'Ye Fun ID dusre user ki hai ya uski purani ID hai. ' +
+            'Dusri ID chuno, kuch nahi badla.');
+        }
+        if ((db.rooms || []).some((r) =>
+            String(r.publicCode || '').toUpperCase() === newFunId)) {
+          return err(res, 400,
+            'Ye ID ek room ki ID hai. Dusri ID chuno, kuch nahi badla.');
+        }
+        // Apni hi purani ID par wapas jana hai to alias se hatakar
+        // wahi phir asli ID banegi.
+        target.previousFunIds = previousFunIdsOf(target)
+          .filter((x) => String(x).toUpperCase() !== newFunId);
+        if (oldFunId && !target.previousFunIds.some(
+            (x) => String(x).toUpperCase() === oldFunId)) {
+          target.previousFunIds.push(oldFunId);
+        }
+        target.funId = newFunId;
+        target.funIdChangedAt = now();
+        // Fun ID ki copy wale record nayi ID par.
+        const updated = { walletTx: 0, agencyTransfers: 0,
+          agencyJoinRequests: 0, inviteRecords: 0 };
+        for (const t of db.walletTx || []) {
+          if (t.userId === target.id) { t.funId = newFunId; updated.walletTx += 1; }
+        }
+        for (const t of db.agencyTransfers || []) {
+          let hit = false;
+          if (t.fromId === target.id) { t.fromFunId = newFunId; hit = true; }
+          if (t.toId === target.id) { t.toFunId = newFunId; hit = true; }
+          if (hit) updated.agencyTransfers += 1;
+        }
+        for (const t of db.agencyJoinRequests || []) {
+          let hit = false;
+          if (t.userId === target.id) { t.userFunId = newFunId; hit = true; }
+          if (t.agencyId === target.id) { t.agencyFunId = newFunId; hit = true; }
+          if (hit) updated.agencyJoinRequests += 1;
+        }
+        for (const t of db.inviteRecords || []) {
+          if (t.inviterId === target.id &&
+              String(t.code || '').toUpperCase() === oldFunId) {
+            t.code = newFunId; updated.inviteRecords += 1;
+          }
+        }
+        auditLog(adminId, 'fun_id_change', target.id, oldFunId,
+          { funId: newFunId, reason, updated });
+        saveDb();
+        return send(res, 200, { ok: true, oldFunId, newFunId,
+          funId: newFunId, previousFunIds: target.previousFunIds,
+          inviteCode: newFunId, updated,
+          user: { ...pubUser(target, true), balance: balance(target) } });
       }
       if (pathName === '/api/admin/wallet/adjust' && method === 'POST') {
         const target = findUserRef(body.userId);
